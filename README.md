@@ -5,7 +5,8 @@
 
 > **Unofficial, and a beta.** This is a modified version of [fursonek/smooth](https://github.com/fursonek/smooth) 0.6.0, by way of
 > [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.2, changed in December 2026. Please do not take problems
-> with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing.
+> with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing. Big credit to [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) 
+This fork is mainly just a combination of a lot of wonderful work by the community that hasnt made it into the main furson build. 
 
 **Only in this edition:** live glass at a fraction of the cost, new animations, Steam downloads and the graphics card on the bar,
 notifications at the top of the screen, a choice of what stands beside the song, a music player in quick settings, a chat with T3 Code,
