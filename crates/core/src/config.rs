@@ -283,6 +283,8 @@ pub struct Bar {
     pub stats_together: bool,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// Only the start menu does that, above its button.
+    pub start_at_logo: bool,
     pub hide: Hide,
     /// Darkens the empty space along the bar when a window is maximized (0.0 – 1.0).
     pub maximized_shade: f32,
@@ -549,6 +551,7 @@ impl Default for Bar {
             main_only: vec![],
             stats_together: false,
             floating_panels: false,
+            start_at_logo: false,
             hide: Hide::Never,
             maximized_shade: 0.0,
             reserve_space: true,

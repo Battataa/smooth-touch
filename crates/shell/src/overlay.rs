@@ -54,9 +54,14 @@ pub struct Cargo {
     pub to: Option<Landing>,
 }
 
+/// Whether a panel opens beside the bar, though it belongs to an island. Start may be the only one: above its button,
+/// so that what plays stays in the pill.
+pub fn floats(st: &State, w: &What) -> bool {
+    (st.cfg.bar.floating_panels || st.cfg.bar.start_at_logo && *w == What::Start) && panel_owner(w).is_some()
+}
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, p: &Panel) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+    if floats(st, &p.what) {
         None
     } else {
         p.owner().map(|i| st.host(i, p.monitor))
@@ -673,7 +678,7 @@ impl Overlay {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, over(p, 9.0, 19.0)),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, over(p, 10.0, 10.0)),
             }
         };
@@ -1556,6 +1561,10 @@ mod tests {
         let open = |what| Panel { what, monitor: 0, from: Rect::default(), at: None };
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
+            st.cfg.bar.start_at_logo = true;
+            assert_eq!(grows_from(&st, &open(What::Start)), None, "it is above its button");
+            assert_eq!((floats(&st, &What::Home), floats(&st, &What::Menu(Menu::Bar))), (floating, false));
+            st.cfg.bar.start_at_logo = false;
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &open(what.clone())), (!floating).then_some(Island::Pill));
             }

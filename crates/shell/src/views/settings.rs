@@ -333,6 +333,9 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            if !cfg.bar.floating_panels {
+                l.toggle("Open Start above the logo", "As a panel of its own instead of in the pill in the middle", cfg.bar.start_at_logo, |c| c.bar.start_at_logo ^= true);
+            }
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),
