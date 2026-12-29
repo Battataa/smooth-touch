@@ -1006,7 +1006,7 @@ pub struct Home {
     pub in_quick: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
-    /// Opens from the date and the time too when they are clicked, not only from the pill.
+    /// A click on the clock opens the calendar, and otherwise all of Home.
     pub in_place: bool,
     pub focus_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.

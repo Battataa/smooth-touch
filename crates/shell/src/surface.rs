@@ -1692,7 +1692,7 @@ impl Surface {
         let icon = views::start::tile_icon(self.page.place(at)?);
         self.page.in_view(at, icon).then(|| Shape { rect: px(icon.offset(self.rect.x, self.rect.y), scale), radius: views::start::FOLDER_RADIUS * scale })
     }
-    pub fn unfold(&self, cx: &Cx, icon: Option<Shape>) -> Result<()> {
+    pub fn unfold(&mut self, cx: &Cx, icon: Option<Shape>) -> Result<()> {
         if self.glass.leaving() {
             // Reverse both fades and the shape spring without jumping back to the icon.
             for v in [&self.page.root, &self.page.above] {
@@ -1704,7 +1704,12 @@ impl Surface {
             }
             self.page.enter(cx.motion, self.glass.anchor(), false, false)?;
         }
-        self.glass.move_to(self.shape(cx, self.rect), cx.motion.panel())?;
+        // What is in it is as large as it will be from the start, and must not show around the glass meanwhile.
+        self.head_for(cx, self.rect, cx.motion.panel())?;
+        if self.cut.is_some() {
+            self.page.clip(&self.glass, true)?;
+            self.slides = true;
+        }
         self.glass.fade_in(cx.motion.content_in())
     }
     pub fn fold(&self, motion: Motion, icon: Option<Shape>) -> Result<()> {
@@ -1712,6 +1717,8 @@ impl Surface {
         // When Start itself is going away, the icon is no longer there.
         let Some(to) = icon else { return self.glass.fade_out(out) };
         self.page.leave(out)?;
+        self.glass.cut(true)?;
+        self.page.clip(&self.glass, true)?;
         self.glass.move_to(to, motion.retreat())?;
         self.glass.fade_out(self.glass.left(Instant::now()))
     }
@@ -1789,6 +1796,11 @@ impl Surface {
         } else if self.slides && !sized && !other && dirty & topics & (topic::EDIT | topic::VIEW | topic::SEARCH) == 0 {
             // Painting takes longer than a frame. What nobody waits for can come after the slide.
             self.owed |= dirty & topics;
+        } else if self.slides && sized && !other && self.glass.anchor().1 == 0.5 && dirty & (topic::EDIT | topic::VIEW | topic::SEARCH) == 0 {
+            // Pages that slide up or down lie as far apart as they are high. One that gets higher by itself would run
+            // into the one that leaves, so that waits as well.
+            self.owed |= topics;
+            return Ok(());
         } else if sized || other || dirty & topics != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
@@ -1886,13 +1898,13 @@ impl Surface {
             }
             now < o.until
         });
-        if self.slides && self.old.is_empty() {
-            self.slides = false;
-            let _ = self.page.clip(glass, false);
-        }
         if self.cut.is_some_and(|t| now >= t) {
             self.cut = None;
             let _ = glass.cut(false);
+        }
+        if self.slides && self.old.is_empty() && self.cut.is_none() {
+            self.slides = false;
+            let _ = self.page.clip(glass, false);
         }
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);

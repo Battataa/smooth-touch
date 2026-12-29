@@ -1060,7 +1060,7 @@ fn home(l: &mut List) {
     l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
     l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
     l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
-    l.toggle(tr("Open the brief where I click"), tr("From the date and time too, not only from the middle"), cfg.home.in_place, |c| c.home.in_place ^= true);
+    l.pick(tr("A click on the clock opens"), "", picks!(cfg.home.in_place, home.in_place; tr("Home") => false, tr("Calendar") => true));
     l.section(tr("Timer and focus"));
     l.toggle(tr("Ring when the time is up"), "", cfg.home.ring, |c| c.home.ring ^= true);
     l.pick(tr("Quick timers"), tr("Minutes"), picks!(cfg.home.timers, home.timers; "3 · 10" => [3, 10], "5 · 15" => [5, 15], "10 · 30" => [10, 30], "20 · 60" => [20, 60]));

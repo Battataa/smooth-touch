@@ -163,6 +163,12 @@ fn comes_out_of(st: &State, monitor: isize, w: &What, along: f32, places: &[(Isl
     });
     on.map(|p| p.0).or(Some(own).filter(|i| there(*i)))
 }
+/// Where a panel `r` beside an upright bar begins to grow, and ends up again: as large as its island and next to it, but
+/// already clear of the bar, or it would cover the islands above and below that one.
+fn next_to(edge: Edge, island: Rect, r: Rect) -> Rect {
+    let w = island.w.min(r.w);
+    rect(if edge == Edge::Right { r.right() - w } else { r.x }, island.y, w, island.h)
+}
 /// The places of the islands while that is open. The pill of an upright bar says less where it would lie down on it.
 pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     if st.no_place.get() == Some(ctx.monitor) {
@@ -1127,7 +1133,7 @@ impl Overlay {
                     let r = rect_of(&p);
                     if matches!(p.what, What::StartFolder(_)) {
                         let mut make = || -> Result<Surface> {
-                            let s = match self.leaving.iter().position(|(s, _)| s.what == p.what) {
+                            let mut s = match self.leaving.iter().position(|(s, _)| s.what == p.what) {
                                 Some(i) => {
                                     let mut s = self.leaving.remove(i).0;
                                     self.panels.Children()?.Remove(&s.glass.root)?;
@@ -1158,7 +1164,7 @@ impl Overlay {
                         }
                         Ok(s)
                     };
-                    let s = match make() {
+                    let mut s = match make() {
                         Ok(s) => s,
                         Err(e) => {
                             note(Err(e));
@@ -1166,6 +1172,7 @@ impl Overlay {
                         }
                     };
                     if let Some(from) = source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what)) {
+                        let from = Shape { rect: next_to(edge, from.rect, px(r, scale)), ..from };
                         note(s.unfold(&cx, Some(from)));
                         *slot = Some(s);
                         continue;
@@ -1186,7 +1193,7 @@ impl Overlay {
                     note(match s.what {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, s.owner, &self.bar) {
-                            Some(to) => s.fold(motion, Some(to)),
+                            Some(to) => s.fold(motion, Some(Shape { rect: next_to(edge, to.rect, px(s.rect, scale)), ..to })),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
@@ -2199,6 +2206,17 @@ fn shaded(st: &State, w: &What, h: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_panel_that_opens_covers_no_other_island() {
+        let (island, all) = (rect(8.0, 220.0, 44.0, 230.0), rect(8.0, 0.0, 44.0, 1000.0));
+        let r = rect(66.0, 100.0, 340.0, 480.0);
+        let from = next_to(Edge::Left, island, r);
+        assert_eq!(from, rect(66.0, 220.0, 44.0, 230.0));
+        assert!(from.x >= all.right());
+        // The same on the other side of the screen.
+        let r = rect(1500.0, 100.0, 340.0, 480.0);
+        assert_eq!(next_to(Edge::Right, rect(1868.0, 220.0, 44.0, 230.0), r), rect(1796.0, 220.0, 44.0, 230.0));
+    }
     #[test]
     fn every_panel_comes_out_of_an_island_of_an_upright_bar() {
         use smooth_core::config::Island as I;
