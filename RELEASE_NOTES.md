@@ -1,3 +1,15 @@
+## New in 0.6.1-light.9
+
+### Fixed
+
+- The accent colour you choose is used again. In light.8 Smooth ignored it and took one from the wallpaper. Your choice was kept, so it is
+  back as soon as you update.
+
+### New
+
+- Shadows can wait until something is open: "Shadow only when expanded", under Settings → Appearance. The pills on the bar have no shadow
+  then, and it fades in with the panel. Off at first.
+
 ## New in 0.6.1-light.8
 
 ### Music and lyrics
