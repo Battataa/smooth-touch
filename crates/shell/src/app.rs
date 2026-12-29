@@ -335,6 +335,9 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     /// How fast the list goes on under it, and its last step.
     pub game_pull: f32,
+    /// The keys of the music on their way: since when, from where and to where.
+    keys_slide: Option<(Instant, f32, f32)>,
+    keys_frame: (u64, Instant),
     pub pull_frame: (u64, Instant),
     passing: Option<Passing>,
     // The world outside.
@@ -551,6 +554,8 @@ impl App {
             active: false,
             tray_menu: None,
             game_pull: 0.0,
+            keys_slide: None,
+            keys_frame: (0, Instant::now()),
             pull_frame: (0, Instant::now()),
             covered: vec![],
             reached: vec![],
@@ -714,6 +719,7 @@ impl App {
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         self.pull_list();
+        self.step_keys();
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -743,7 +749,7 @@ impl App {
             }
         }
         // One step for each frame of the monitor, however many of them it has.
-        let mut next = (self.game_pull != 0.0).then(|| now + Duration::from_millis(6));
+        let mut next = (self.keys_slide.is_some() || self.game_pull != 0.0).then(|| now + Duration::from_millis(6));
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
@@ -900,16 +906,7 @@ impl App {
             self.after(Tick::Clock, 0);
         }
         self.look_at_devices();
-        let mixing = match self.panel() {
-            Some(What::Quick(Quick::Sound)) => true,
-            Some(What::Quick(Quick::Main)) => self.st.mixer,
-            Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
-            Some(What::Player) => true,
-            _ => false,
-        };
-        if mixing != std::mem::replace(&mut self.mixing, mixing) {
-            let _ = self.to.audio.send(audio::Cmd::Watch(mixing));
-        }
+        self.mix();
         let sings = self.sings();
         if sings && !self.sings {
             self.later(Tick::Line, 0);
@@ -1141,14 +1138,7 @@ impl App {
             Tick::Peek => self.peek_now(),
             Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.ask_lyrics(),
-            // Nothing may change between press and release.
-            Tick::Keys if !matches!(self.grab, crate::input::Grab::None) => self.after(Tick::Keys, 140),
-            Tick::Keys => {
-                if let Some((monitor, width)) = self.over_music() {
-                    self.st.keys = Some(Keys { monitor, width, hold: false });
-                    self.dirty |= topic::PILL;
-                }
-            }
+            Tick::Keys => self.media_keys(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -2683,18 +2673,71 @@ impl App {
         let f = s.surface(slot).filter(|f| f.what == What::Island(Island::Pill))?;
         (self.st.cfg.pill.keys && self.st.pill(s.m.id) == Pill::Media).then_some((s.m.id, f.rect.w))
     }
-    /// Its keys come when the pointer rests there, not when it passes by, and go with it.
-    pub fn media_keys(&mut self) {
-        match (self.over_music(), self.st.keys) {
-            (Some(o), Some(k)) if o.0 == k.monitor => {}
-            (None, None) => self.cancel(Tick::Keys),
-            (_, Some(_)) => {
-                self.st.keys = None;
-                self.dirty |= topic::PILL;
-            }
-            (Some(_), None) if !self.waiting(Tick::Keys) => self.after(Tick::Keys, 140),
-            _ => {}
+    /// Keep how loud each program is up to date while somebody sees it, or is about to.
+    fn mix(&mut self) {
+        let mixing = match self.panel() {
+            Some(What::Quick(Quick::Sound)) => true,
+            Some(What::Quick(Quick::Main)) => self.st.mixer,
+            Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
+            Some(What::Player) => true,
+            // A click there opens the player, which shows how loud it is.
+            _ => self.st.keys.is_some(),
+        };
+        if mixing != std::mem::replace(&mut self.mixing, mixing) {
+            let _ = self.to.audio.send(audio::Cmd::Watch(mixing));
         }
+    }
+    /// Its keys come up with the pointer, and go down again when it leaves.
+    pub fn media_keys(&mut self) {
+        let over = self.over_music();
+        match (over, &mut self.st.keys) {
+            (Some(o), Some(k)) if o.0 == k.monitor => {
+                if std::mem::take(&mut k.leaves) {
+                    self.slide_keys(1.0);
+                }
+            }
+            (None, None) => self.cancel(Tick::Keys),
+            (_, Some(k)) => {
+                if !std::mem::replace(&mut k.leaves, true) {
+                    self.slide_keys(0.0);
+                }
+            }
+            // Nothing may change between press and release.
+            (Some(_), None) if !matches!(self.grab, crate::input::Grab::None) => self.after(Tick::Keys, 140),
+            (Some((monitor, width)), None) => {
+                self.cancel(Tick::Keys);
+                self.st.keys = Some(Keys { monitor, width, hold: false, up: 0.0, leaves: false });
+                self.mix();
+                self.slide_keys(1.0);
+            }
+        }
+    }
+    fn slide_keys(&mut self, to: f32) {
+        self.keys_slide = Some((Instant::now(), self.st.keys.map_or(0.0, |k| k.up), to));
+        self.step_keys();
+    }
+    /// The keys and the words change places a little further.
+    fn step_keys(&mut self) {
+        const TIME: f32 = 0.22;
+        let Some((start, from, to)) = self.keys_slide else { return };
+        let Some(k) = &mut self.st.keys else {
+            self.keys_slide = None;
+            return;
+        };
+        if !self.motion.reduced && new_frame(&mut self.keys_frame).is_none() {
+            return;
+        }
+        let t = if self.motion.reduced { 1.0 } else { (start.elapsed().as_secs_f32() / TIME).min(1.0) };
+        k.up = to + (from - to) * (1.0 - t).powi(3);
+        if t >= 1.0 {
+            self.keys_slide = None;
+            if k.leaves {
+                self.st.keys = None;
+                // The pointer may be on the pill of another screen by now.
+                self.after(Tick::Keys, 0);
+            }
+        }
+        self.dirty |= topic::PILL;
     }
     /// Show for a moment that something small has changed.
     pub fn hint(&mut self, glyph: char, what: &str, how: &'static str) {

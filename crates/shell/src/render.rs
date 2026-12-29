@@ -628,10 +628,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
-                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 1.0, leaves: false }),
+                    "music-half" => {
+                        sing(st);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 0.4, leaves: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
-                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 1.0, leaves: false });
                     }
                     "music-short" => {
                         st.events.clear();
@@ -639,7 +643,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.agents = None;
                         let t = st.track.as_mut()?;
                         (t.title, t.artist, t.playing, t.can_prev) = ("Lights".into(), "Quiet".into(), false, false);
-                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: true });
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: true, up: 1.0, leaves: false });
                     }
                     "volume" => st.volume_until = Some(soon),
                     "louder" => (st.volume_until, st.louder) = (Some(soon), st.tasks.iter().find(|t| !t.windows.is_empty()).map(|t| (t.id.clone(), 0.4))),

@@ -1259,9 +1259,8 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-/// How wide a key of the music is, and what is before the title.
-const KEY: f32 = 30.0;
-const COVER: f32 = 48.0;
+/// How wide a key of the music is.
+const KEY: f32 = 34.0;
 
 fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let c = ui.c;
@@ -1284,7 +1283,7 @@ const LYRIC: f32 = 300.0;
 pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
-fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect, off: f32) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
     let song = [t.title.as_str(), t.artist.as_str()];
     let (line, below) = match line {
@@ -1294,8 +1293,68 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     // A long line is written smaller before it is cut short.
     let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
     let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
-    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
-    ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, ui.c.dim);
+    ui.out.verse = Some((high.offset(0.0, off), line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
+    ui.center(&below, rect(r.x, 24.0 + off, r.w, 15.0), 11.0, 400, ui.c.dim);
+}
+/// The words of the pill on their way up and out, to make room for the keys.
+fn words_leave(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect, up: f32) {
+    let (c, off) = (ui.c, -up * PILL_H);
+    ui.p.clip(rect(r.x - 8.0, 2.0, r.w + 16.0, PILL_H - 4.0));
+    ui.p.moving = true;
+    if singing(st) {
+        sung(ui, st, t, r, off);
+        // The line lies on a layer of its own, which would stay behind.
+        if let Some((at, line, style)) = ui.out.verse.take() {
+            ui.p.text(&line, at, style);
+        }
+    } else {
+        let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+        ui.text(&t.title, title.offset(0.0, off), 13.0, 600, c.text);
+        if let Some(a) = artist {
+            ui.text(&t.artist, a.offset(0.0, off), 11.5, 400, c.dim);
+        }
+    }
+    ui.p.moving = false;
+    ui.p.unclip();
+}
+/// The keys of the music, which come up from below.
+fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: Rect, k: &crate::state::Keys) {
+    use smooth_platform::media::Repeat;
+    let (c, tint) = (ui.c, music_color(st));
+    let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    let mut keys = vec![(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev, c.text), (true, play.0, play.1, Cmd::Toggle, c.text), (t.can_next, g::NEXT, tr("Next"), Cmd::Next, c.text)];
+    // These two only where there is room for them.
+    if t.can_shuffle && t.can_repeat && room.w >= KEY * 5.0 {
+        keys.insert(0, (true, g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }));
+        let (glyph, label) = if t.repeat == Repeat::One { (g::REPEAT_ONE, "Repeat one") } else { (g::REPEAT, "Repeat") };
+        keys.push((true, glyph, label, Cmd::Repeat, if t.repeat == Repeat::Off { c.dim } else { tint }));
+    }
+    let x = (room.cx() - KEY * keys.len() as f32 / 2.0).round();
+    let off = (1.0 - k.up) * PILL_H;
+    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { Color::WHITE };
+    ui.p.clip(room);
+    ui.p.moving = k.up < 1.0;
+    for (i, (can, glyph, label, cmd, col)) in keys.into_iter().enumerate() {
+        let r = rect(x + i as f32 * KEY, (PILL_H - 32.0) / 2.0, KEY, 32.0);
+        let at = r.offset(0.0, off);
+        if cmd == Cmd::Toggle {
+            ui.p.circle(at.cx(), at.cy(), 15.0, col);
+            ui.p.icon(glyph, at, 13.5, ink);
+        } else {
+            ui.p.icon(glyph, at, if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 }, if can { col } else { c.faint });
+        }
+        if k.leaves {
+            continue;
+        }
+        if can {
+            ui.spot(r, label, 16.0, Act::Media(cmd));
+        } else {
+            // It keeps its place, so that the others keep theirs.
+            ui.spot(r, label, 0.0, Act::None).glow = None;
+        }
+    }
+    ui.p.moving = false;
+    ui.p.unclip();
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
@@ -1382,43 +1441,41 @@ fn tells(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
             let shown = w.clamp(60.0, 210.0);
-            let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor) else {
-                if singing(st) {
-                    f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
-                } else {
-                    f.add(shown, |ui, r| song(ui, st, t, r));
-                }
-                f.gap(14.0);
-                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-                f.gap(16.0);
-                return;
+            let keys = st.keys.filter(|k| k.monitor == ctx.monitor);
+            let from = f.x;
+            // While they are there the pill stays as wide as it was, or they would run away from the pointer with the next song.
+            let shown = match keys {
+                Some(k) => (k.width - from - 56.0).max(0.0),
+                None if singing(st) => LYRIC.min(ctx.w * 0.16),
+                None => shown,
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
-            let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            for (can, glyph, label, cmd) in [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)] {
-                f.add(step, |ui, r| {
-                    let r = r.center(30.0, 30.0);
-                    if can {
-                        ui.icon_button(r, glyph, label, Act::Media(cmd));
+            let up = keys.map_or(0.0, |k| k.up);
+            f.add(shown, |ui, r| {
+                if up <= 0.0 {
+                    if singing(st) {
+                        sung(ui, st, t, r, 0.0)
                     } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
-                        ui.spot(r, label, 0.0, Act::None).glow = None;
+                        song(ui, st, t, r)
                     }
-                });
+                } else if up < 0.99 {
+                    words_leave(ui, st, t, r, up);
+                }
+            });
+            f.gap(14.0);
+            f.add(26.0, |ui, r| {
+                let there = (1.0 - up * 1.6).clamp(0.0, 1.0);
+                if there > 0.01 {
+                    ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(there)));
+                }
+            });
+            f.gap(16.0);
+            if let Some(k) = keys {
+                f.x = k.width;
+                let room = rect(from - 8.0, 2.0, k.width - from + 2.0, f.h - 4.0);
+                if let Some(ui) = &mut f.ui {
+                    music_keys(ui, st, t, room, &k);
+                }
             }
-            f.x = keys.width;
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

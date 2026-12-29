@@ -670,6 +670,10 @@ pub struct Keys {
     pub width: f32,
     /// Paused with them: the music stays, whatever else there is to show, so that it can go on.
     pub hold: bool,
+    /// How far they have come up in place of the words, 0–1.
+    pub up: f32,
+    /// The pointer has left, and they are on their way out.
+    pub leaves: bool,
 }
 
 /// Something small that has just changed: a sign, what it is, and how it is now.
@@ -1915,7 +1919,7 @@ pub mod tests {
         st.track = Some(track("player", false));
         st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false, link: None }];
         assert!(matches!(st.pill(0), Pill::Next(..)));
-        st.keys = Some(Keys { monitor: 1, width: 200.0, hold: true });
+        st.keys = Some(Keys { monitor: 1, width: 200.0, hold: true, up: 1.0, leaves: false });
         assert_eq!(st.pill(0), Pill::Media);
         st.track = None;
         assert!(matches!(st.pill(0), Pill::Next(..)));

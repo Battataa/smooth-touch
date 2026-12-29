@@ -398,6 +398,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
+                } else if now.device == last.device {
+                    // Out of date by the time somebody looks again, but better than nothing until they are read anew.
+                    now.sessions.clone_from(&last.sessions);
                 }
             }
             if now != last {
