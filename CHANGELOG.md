@@ -14,6 +14,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - Shadows can wait until something is open: "Shadow only when expanded", under Settings → Appearance. The pills on the bar have no shadow
   then, and it fades in with the panel. Off at first.
+- The processor and the graphics card have circles in the shared stats pill, like the memory and the disk.
 
 ## 0.6.1-light.8
 

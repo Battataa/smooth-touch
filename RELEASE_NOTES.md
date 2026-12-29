@@ -9,6 +9,7 @@
 
 - Shadows can wait until something is open: "Shadow only when expanded", under Settings → Appearance. The pills on the bar have no shadow
   then, and it fades in with the panel. Off at first.
+- The processor and the graphics card have circles in the shared stats pill, like the memory and the disk.
 
 ## New in 0.6.1-light.8
 
@@ -244,7 +245,8 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 3. Live glass is **off at first**. In the settings: *Appearance* → *Material*. Notifications at the top, Steam and the graphics card are
    on from the start for new users.
 
-**Windows will probably warn you**, because the file is not signed. Compare it with `SHA256SUMS.txt`, or build it from the source.
+**Windows will probably warn you**, because the file is not signed. With Smart App Control on, Windows may refuse to
+run it at all. Please do not switch that off for Smooth: keep the version you have. Compare it with `SHA256SUMS.txt`, or build it from the source.
 
 ## Good to know
 
