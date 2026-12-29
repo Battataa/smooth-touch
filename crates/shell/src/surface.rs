@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::{Edge, Island, PressStyle};
+use smooth_core::config::{Edge, PressStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Pair, Path, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -476,7 +476,8 @@ impl Page {
             s.remove(glass);
         }
         let strip = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
-        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx, None) } else { vec![] };
+        let island = views::row_of(cx.st, cx.ctx.monitor, w);
+        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx, island, None) } else { vec![] };
         for (i, part) in parts.iter().enumerate() {
             if self.still.len() == i {
                 self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
@@ -491,7 +492,7 @@ impl Page {
             if let Some(b) = spot {
                 // As wide as the island is without a panel, and the room it has beyond that.
                 let all = px(at, k).w;
-                let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, Island::Status).0 * k).round() } else { all };
+                let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, island).0 * k).round() } else { all };
                 let more = (all - whole).max(0.0);
                 // It ends on a whole pixel.
                 let along = if more > 0.0 { (more * 0.5).round() / more } else { 0.5 };
@@ -1129,7 +1130,7 @@ impl Surface {
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, springs: impl Into<Pair>, turn: Option<Turn>) -> Result<()> {
         self.page.row = self.row;
-        let topics = views::topics(what) | if self.row.is_some() { views::topics(&What::Island(Island::Status)) } else { 0 };
+        let topics = views::topics(what) | if self.row.is_some() { views::topics(&What::Island(views::row_of(cx.st, cx.ctx.monitor, what))) } else { 0 };
         let key = views::key(cx.st, cx.ctx.monitor, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;

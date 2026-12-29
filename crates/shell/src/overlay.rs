@@ -59,7 +59,7 @@ pub fn grows_from(st: &State, p: &Panel) -> Option<Island> {
     if st.cfg.bar.floating_panels {
         None
     } else {
-        p.owner()
+        p.owner().map(|i| st.host(i, p.monitor))
     }
 }
 
@@ -77,7 +77,8 @@ fn lies(w: &What) -> i32 {
 
 /// The side a panel comes from when it takes the place of another one in the same island: 1 is right.
 /// The start menu belongs to the apps, wherever they are. A page of the switches lies right of them.
-fn comes_from(old: &What, new: &What, owner: Island, places: &[(Island, Rect)]) -> f32 {
+/// `stats`: the buttons of the island that measures the computer.
+fn comes_from(old: &What, new: &What, owner: Island, stats: &[Island], places: &[(Island, Rect)]) -> f32 {
     let x = |i: Island| places.iter().find(|p| p.0 == i).map(|p| p.1.cx());
     let start = match (x(Island::Pill), x(Island::Apps)) {
         (Some(pill), Some(apps)) if apps < pill => -1.0,
@@ -86,6 +87,14 @@ fn comes_from(old: &What, new: &What, owner: Island, places: &[(Island, Rect)]) 
     match (old, new) {
         _ if owner == Island::Status => {
             if lies(new) < lies(old) {
+                -1.0
+            } else {
+                1.0
+            }
+        }
+        (What::Widget(a), What::Widget(b)) if stats.contains(a) => {
+            let at = |i: &Island| stats.iter().position(|s| s == i);
+            if at(b) < at(a) {
                 -1.0
             } else {
                 1.0
@@ -530,7 +539,7 @@ impl Overlay {
         let grown = panel.as_ref().and_then(|p| grows_from(st, p).map(|i| (i, views::grown(st, &sh, self.ctx, i, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // The buttons of an island stay in sight when it turns into a panel.
-        let row = grown.filter(|g| views::keeps_row(g.0)).map(|(_, s)| layout::strip(rect(0.0, 0.0, s.0, s.1), st.cfg.bar.edge));
+        let row = grown.filter(|g| views::keeps_row(st, self.ctx.monitor, g.0)).map(|(_, s)| layout::strip(rect(0.0, 0.0, s.0, s.1), st.cfg.bar.edge));
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
@@ -595,11 +604,11 @@ impl Overlay {
                     let closes = !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
                     let from = match () {
                         // Unless that stays: then the glass only uncovers the panel above it.
-                        _ if (opens || closes) && views::keeps_row(*i) => Some((0.0, 0.0)),
+                        _ if (opens || closes) && views::keeps_row(st, self.ctx.monitor, *i) => Some((0.0, 0.0)),
                         _ if opens => Some((0.0, -edge)),
                         _ if closes => Some((0.0, edge)),
                         // Another panel in the same island, such as the brief after the start menu.
-                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, *i, &places), 0.0)),
+                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, *i, &st.stats_on(self.ctx.monitor), &places), 0.0)),
                         _ => None,
                     };
                     let turn = from.filter(|_| !unseen).and_then(|from| Turn::new(motion, from));
@@ -1490,14 +1499,14 @@ mod tests {
     fn panels_of_one_island_come_from_their_side() {
         let (pill, apps) = ((Island::Pill, rect(100.0, 0.0, 50.0, 46.0)), (Island::Apps, rect(300.0, 0.0, 50.0, 46.0)));
         for (places, start) in [(vec![pill, apps], 1.0), (vec![(Island::Pill, apps.1), (Island::Apps, pill.1)], -1.0), (vec![pill], 1.0)] {
-            assert_eq!(comes_from(&What::Home, &What::Start, Island::Pill, &places), start);
-            assert_eq!(comes_from(&What::Start, &What::Home, Island::Pill, &places), -start);
+            assert_eq!(comes_from(&What::Home, &What::Start, Island::Pill, &[], &places), start);
+            assert_eq!(comes_from(&What::Start, &What::Home, Island::Pill, &[], &places), -start);
         }
         // The buttons lie in this order, and so do their panels.
         let row = [What::Weather, What::Quick(Quick::Main), What::Quick(Quick::Wifi), What::Quick(Quick::Sound), What::Quick(Quick::Power), What::Calendar];
         for (i, a) in row.iter().enumerate() {
             for b in &row[i + 1..] {
-                assert_eq!((comes_from(a, b, Island::Status, &[]), comes_from(b, a, Island::Status, &[])), (1.0, -1.0), "{a:?} {b:?}");
+                assert_eq!((comes_from(a, b, Island::Status, &[], &[]), comes_from(b, a, Island::Status, &[], &[])), (1.0, -1.0), "{a:?} {b:?}");
             }
         }
     }
@@ -1518,6 +1527,27 @@ mod tests {
         // If the preview device is lost (`shown == false`), a refresh schedules recovery immediately.
         assert_eq!(plan_thumbs(&a, false, None, &[], t0 + Duration::from_secs(5), delay), ThumbPlan::Wait(t0 + Duration::from_secs(5) + delay));
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
+    }
+    #[test]
+    fn what_measures_the_computer_shares_an_island() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let row = [Island::Gpu, Island::Memory, Island::Cpu];
+        st.cfg.bar.order = vec![Island::Gpu, Island::Pill, Island::Memory, Island::Cpu, Island::Ai];
+        let from = |st: &State, i| grows_from(st, &Panel { what: What::Widget(i), monitor: 0, from: Rect::default(), at: None });
+        assert_eq!(row.map(|i| from(&st, i)), row.map(Some), "each has its own");
+        st.cfg.bar.stats_together = true;
+        assert_eq!(st.stats_on(0), row);
+        assert_eq!(row.map(|i| from(&st, i)), [Some(Island::Gpu); 3]);
+        assert_eq!(row.map(|i| st.on_screen(i, 0)), [true, false, false]);
+        assert_eq!(from(&st, Island::Ai), Some(Island::Ai));
+        let side = |a, b| comes_from(&What::Widget(a), &What::Widget(b), Island::Gpu, &row, &[]);
+        assert_eq!((side(Island::Gpu, Island::Cpu), side(Island::Cpu, Island::Memory)), (1.0, -1.0));
+        // Another screen may show fewer of them, and one alone looks as always.
+        (st.main, st.cfg.bar.main_only) = (1, vec![Island::Gpu]);
+        assert_eq!((from(&st, Island::Cpu), st.on_screen(Island::Gpu, 0)), (Some(Island::Memory), false));
+        st.cfg.bar.main_only.push(Island::Cpu);
+        assert_eq!((st.stats_on(0), from(&st, Island::Memory)), (vec![], Some(Island::Memory)));
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {

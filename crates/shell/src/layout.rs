@@ -144,13 +144,33 @@ mod tests {
                     let up = if edge == Edge::Bottom { -bar::LIFT } else { bar::LIFT };
                     assert_eq!((r.y + row.y, row.w, row.h), (was.y + up, r.w, was.h), "{what:?} {edge:?} {before}");
                     // Together in the middle, as far from both ends.
-                    let all = bar::buttons(&st, &sh, ctx, None);
+                    let all = bar::buttons(&st, &sh, ctx, Island::Status, None);
                     let x = |i: usize| all[i].x + (r.w - was.w) / 2.0;
                     let last = all.len() - 1;
                     assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0 && x(0) >= bar::LIFT);
                     assert!((0..last).all(|i| x(i) + all[i].w <= x(i + 1)));
                 }
             }
+        }
+    }
+    #[test]
+    fn stats_in_one_pill_take_less_room_and_open_as_wide() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let all = [Island::Disk, Island::Gpu, Island::Memory, Island::Cpu, Island::Network];
+        st.cfg.bar.order = [&[Island::Status, Island::Pill, Island::Apps][..], &all].concat();
+        let wide = |v: &[(Island, Rect)]| v.iter().map(|p| p.1.w).sum::<f32>();
+        let apart = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.stats_together = true;
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert_eq!((v.len(), v[3].0), (4, Island::Disk));
+        assert!(wide(&v) < wide(&apart));
+        assert_eq!(bar::buttons(&st, &sh, ctx, Island::Disk, None).len(), all.len());
+        for i in all {
+            let size = crate::views::grown(&st, &sh, ctx, Island::Disk, &What::Widget(i));
+            assert_eq!(size.0, crate::views::PANEL.max(v[3].1.w + bar::LIFT * 2.0), "{i:?}");
+            let on = bar::buttons(&st, &sh, ctx, Island::Disk, Some(&What::Widget(i)));
+            assert_eq!(on.iter().position(|b| b.open), all.iter().position(|a| *a == i));
         }
     }
     #[test]

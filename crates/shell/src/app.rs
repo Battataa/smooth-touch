@@ -617,8 +617,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(Island::measures) || bar && self.st.cfg.bar.order.iter().any(|i| i.measures());
         if stats && !self.waiting(Tick::Stats) {
             // At once if the bar was away, so that the numbers and lists are there before anyone looks for them.
             let every = Duration::from_millis(if widget.is_some() { 1000 } else { 2000 });
@@ -2369,7 +2368,7 @@ impl App {
         });
         let island = match &what {
             _ if at.is_some() => at.unwrap(),
-            What::Widget(i) => *i,
+            What::Widget(i) => self.st.host(*i, monitor),
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,

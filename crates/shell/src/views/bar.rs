@@ -128,7 +128,7 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
-    if let Some(whole) = whole(st, ctx.monitor, i) {
+    if let Some(whole) = whole(st, ctx.monitor, i).filter(|_| !super::keeps_row(st, ctx.monitor, i)) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
@@ -147,10 +147,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, open: None, parts: vec![], only: None }, st, ctx, i);
 }
-/// The buttons of the island with the time, which stay while one of their panels is open.
-pub fn buttons(st: &State, sh: &Shared, ctx: Ctx, open: Option<&What>) -> Vec<Part> {
+/// The buttons of an island that has several, which stay while one of their panels is open.
+pub fn buttons(st: &State, sh: &Shared, ctx: Ctx, i: Island, open: Option<&What>) -> Vec<Part> {
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, open, parts: vec![], only: None };
-    island(&mut f, st, ctx, Island::Status);
+    island(&mut f, st, ctx, i);
     f.parts
 }
 /// How far the buttons are from the edge of the panel, in a capsule of their own.
@@ -173,14 +173,16 @@ pub fn button_of(st: &State, w: &What) -> What {
 }
 /// The frame around the button whose panel is open. It glides from one to the next.
 pub fn marker(ui: &mut Ui, open: &What) {
-    let on = buttons(ui.st, ui.p.shared(), ui.ctx, Some(open)).into_iter().find(|b| b.open);
+    let i = super::row_of(ui.st, ui.ctx.monitor, open);
+    let on = buttons(ui.st, ui.p.shared(), ui.ctx, i, Some(open)).into_iter().find(|b| b.open);
     ui.out.ring = on.map(|b| (rect(b.x, EDGE, b.w, H - EDGE * 2.0), 16.0));
 }
 /// Only one of them, in an area of its own.
 pub fn button(ui: &mut Ui, open: &What, i: usize) {
     let (st, ctx, c, sh) = (ui.st, ui.ctx, ui.c, ui.p.shared());
-    let Some(part) = buttons(st, sh, ctx, None).get(i).copied() else { return };
-    island(&mut Flow { ui: Some(ui), sh, c, x: -part.x, h: H, open: Some(open), parts: vec![], only: Some(i) }, st, ctx, Island::Status);
+    let whose = super::row_of(st, ctx.monitor, open);
+    let Some(part) = buttons(st, sh, ctx, whose, None).get(i).copied() else { return };
+    island(&mut Flow { ui: Some(ui), sh, c, x: -part.x, h: H, open: Some(open), parts: vec![], only: Some(i) }, st, ctx, whose);
 }
 
 /// What an island says, in words.
@@ -434,9 +436,78 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// One button of an island that has several, and the panel it opens.
+fn chunk(f: &mut Flow, st: &State, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)) {
+    let from = f.x;
+    let hidden = if f.only.is_some_and(|i| i != f.parts.len()) { f.ui.take() } else { None };
+    let open = matches!((&act, f.open), (Act::Toggle(w), Some(o)) if button_of(st, w) == button_of(st, o));
+    // The clickable area goes under what is drawn, so reserve it first.
+    f.gap(9.0);
+    draw(f);
+    f.gap(9.0);
+    let r = rect(from, EDGE, f.x - from, f.h - EDGE * 2.0);
+    if let Some(ui) = &mut f.ui {
+        let s = ui.spot(r, label, 16.0, act);
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.detail = detail;
+    }
+    f.ui = f.ui.take().or(hidden);
+    f.parts.push(Part { x: from, w: r.w, open });
+}
+/// One of the things that measure the computer, as short as it goes. The rest is in its panel.
+fn stat(f: &mut Flow, st: &State, i: Island) {
+    let (c, s) = (f.c, &st.stats);
+    let part = match i {
+        Island::Memory => {
+            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            gauge(f, v, g::MEMORY);
+            v
+        }
+        Island::Cpu => {
+            f.icon(g::CPU, 15.0, c.dim);
+            s.cpu
+        }
+        Island::Gpu => {
+            f.text("GPU", 11.5, 600, c.dim);
+            s.gpu
+        }
+        Island::Disk => {
+            let d = s.disks.first().cloned().unwrap_or_default();
+            if st.cfg.bar.disk == DiskShows::Free {
+                gauge(f, if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 }, g::DISK);
+                f.gap(6.0);
+                return f.text(&bytes(d.free), 13.0, 600, c.text);
+            }
+            gauge(f, d.busy, g::DISK);
+            d.busy
+        }
+        _ => return traffic(f, st),
+    };
+    f.gap(6.0);
+    f.sized(&percent(part), "88%", 13.0, 600, c.text);
+}
+fn traffic(f: &mut Flow, st: &State) {
+    let c = f.c;
+    for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
+        f.text(&glyph.to_string(), 13.0, 600, c.accent);
+        f.gap(4.0);
+        f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
+        f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
+    let stats = st.stats_on(ctx.monitor);
+    if stats.first() == Some(&i) {
+        f.gap(EDGE);
+        for i in stats {
+            let Some((label, act)) = whole(st, ctx.monitor, i) else { continue };
+            chunk(f, st, &label, detail(st, i), act, &mut |f| stat(f, st, i));
+        }
+        return f.gap(EDGE);
+    }
     match i {
         Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
@@ -445,32 +516,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(EDGE);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                let hidden = if f.only.is_some_and(|i| i != f.parts.len()) { f.ui.take() } else { None };
-                let open = matches!((&act, f.open), (Act::Toggle(w), Some(o)) if button_of(st, w) == button_of(st, o));
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, EDGE, f.x - from, f.h - EDGE * 2.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-                f.ui = f.ui.take().or(hidden);
-                f.parts.push(Part { x: from, w: r.w, open });
-            };
             if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                chunk(f, st, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.add(19.0, |ui, r| sky(ui, w.sky, w.day, r, 14.0));
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
             let now = if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() };
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+            chunk(f, st, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
@@ -481,11 +535,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
             });
-            chunk(f, tr("Sound"), percent(st.sound.volume), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
+            chunk(f, st, tr("Sound"), percent(st.sound.volume), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
             });
             if let Some(b) = &st.battery {
-                chunk(f, tr("Power"), percent(b.percent as f32), Act::Toggle(What::Quick(Quick::Power)), &mut |f| {
+                chunk(f, st, tr("Power"), percent(b.percent as f32), Act::Toggle(What::Quick(Quick::Power)), &mut |f| {
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
@@ -494,7 +548,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock_now();
             let like = if st.cfg.general.clock_seconds { smooth_core::date::clock_secs(20 * 3600 + 8 * 60 + 8, st.h24()) } else { st.clock(20 * 60) };
             let panel = if st.cfg.home.in_place { What::Calendar } else { What::Home };
-            chunk(f, tr("Calendar"), now, Act::Toggle(panel), &mut |f| {
+            chunk(f, st, tr("Calendar"), now, Act::Toggle(panel), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock_now(), &like, 13.5, 600, c.text);
@@ -553,12 +607,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-                f.text(&glyph.to_string(), 13.0, 600, c.accent);
-                f.gap(4.0);
-                f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
-            }
+            traffic(f, st);
         }
         Island::Ai => {
             let mut any = false;

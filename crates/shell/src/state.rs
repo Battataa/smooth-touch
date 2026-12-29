@@ -883,7 +883,29 @@ impl State {
     }
     /// Whether the bar of a screen has an island, if there is room for it.
     pub fn on_screen(&self, i: Island, monitor: isize) -> bool {
+        self.chosen(i, monitor) && self.host(i, monitor) == i
+    }
+    fn chosen(&self, i: Island, monitor: isize) -> bool {
         monitor == self.main || !self.cfg.bar.main_only.contains(&i)
+    }
+    /// What the bar of a screen measures in one island, in the order of its buttons. The first of them is that island.
+    pub fn stats_on(&self, monitor: isize) -> Vec<Island> {
+        let b = &self.cfg.bar;
+        let all: Vec<_> = b.order.iter().copied().filter(|i| b.stats_together && i.measures() && self.chosen(*i, monitor)).collect();
+        if all.len() > 1 {
+            all
+        } else {
+            vec![]
+        }
+    }
+    /// The island in which another one is a button, or that one itself.
+    pub fn host(&self, i: Island, monitor: isize) -> Island {
+        let all = self.stats_on(monitor);
+        if all.contains(&i) {
+            all[0]
+        } else {
+            i
+        }
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {

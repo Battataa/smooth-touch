@@ -261,6 +261,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Calendar
         }
         "quick-sound" => What::Quick(Quick::Sound),
+        "stats-bar" | "stats-cpu" | "stats-gpu" | "stats-memory" | "stats-disk" => {
+            st.cfg.bar.stats_together = true;
+            What::Widget(match name {
+                "stats-cpu" => Island::Cpu,
+                "stats-gpu" => Island::Gpu,
+                "stats-memory" => Island::Memory,
+                "stats-disk" => Island::Disk,
+                _ => return Some(vec![]),
+            })
+        }
         "gpu-card" => {
             st.gpu_tab = GpuTab::Card;
             What::Widget(Island::Gpu)
@@ -622,11 +632,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     // A panel of the island with the time, with the buttons it keeps.
-    let row = list.first().is_some_and(|x| !st.cfg.bar.floating_panels && crate::overlay::panel_owner(x) == Some(Island::Status));
+    let row = list.first().filter(|_| !st.cfg.bar.floating_panels).and_then(crate::overlay::panel_owner).map(|i| st.host(i, ctx.monitor)).filter(|i| views::keeps_row(st, ctx.monitor, *i));
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
-            let s = if row { views::grown(st, sh, ctx, Island::Status, x) } else { views::size(st, sh, ctx, x) };
+            let s = row.map_or_else(|| views::size(st, sh, ctx, x), |i| views::grown(st, sh, ctx, i, x));
             (s.0 + 80.0, s.1 + 80.0)
         }
     };
@@ -649,20 +659,20 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
-                if !row {
+                let Some(island) = row else {
                     view(p, st, ctx, x, r);
                     return;
-                }
+                };
                 let strip = layout::strip(r, st.cfg.bar.edge).offset(r.x, r.y);
                 view(p, st, ctx, x, rect(r.x, r.y, r.w, strip.y - r.y));
-                let whole = views::bar::size(st, sh, ctx, Island::Status).0;
+                let whole = views::bar::size(st, sh, ctx, island).0;
                 let at = rect(r.x + ((r.w - whole) / 2.0).round(), strip.y, whole, strip.h);
                 p.inner(at, |p| views::bar::capsule(&mut Ui::new(p, st, ctx)));
-                let on = views::bar::buttons(st, sh, ctx, Some(x)).into_iter().find(|b| b.open);
+                let on = views::bar::buttons(st, sh, ctx, island, Some(x)).into_iter().find(|b| b.open);
                 if let Some(b) = on {
                     p.stroke(rect(at.x + b.x, at.y + 4.0, b.w, at.h - 8.0), 16.0, 2.0, st.pal.accent);
                 }
-                for (i, b) in views::bar::buttons(st, sh, ctx, None).iter().enumerate() {
+                for (i, b) in views::bar::buttons(st, sh, ctx, island, None).iter().enumerate() {
                     p.inner(rect(at.x + b.x, at.y, b.w, at.h), |p| views::bar::button(&mut Ui::new(p, st, ctx), x, i));
                 }
             }

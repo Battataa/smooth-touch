@@ -175,6 +175,10 @@ impl Island {
         Island::Custom,
         Island::Steam,
     ];
+    /// Those that measure the computer.
+    pub fn measures(self) -> bool {
+        matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
+    }
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -275,6 +279,8 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Islands that only the main screen shows.
     pub main_only: Vec<Island>,
+    /// The islands that measure the computer share one.
+    pub stats_together: bool,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
@@ -541,6 +547,7 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             main_only: vec![],
+            stats_together: false,
             floating_panels: false,
             hide: Hide::Never,
             maximized_shade: 0.0,

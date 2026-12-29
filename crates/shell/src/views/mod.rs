@@ -73,6 +73,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::NotifIsland(_) => tr("Notifications").into(),
+        What::Island(i) if st.stats_on(st.main).first() == Some(i) => "Computer stats".into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -158,7 +159,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
             },
             String::new(),
         ),
-        What::Island(i) => (format!("{i:?}"), String::new()),
+        What::Island(i) => (format!("{i:?}{}", keeps_row(st, monitor, *i)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -238,7 +239,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         // All of it stays when a panel opens: see `still`.
-        What::Island(Island::Status) => {}
+        What::Island(i) if keeps_row(ui.st, ui.ctx.monitor, *i) => {}
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
         What::Calendar => home::draw_calendar(ui),
@@ -288,7 +289,9 @@ pub enum Still {
 /// `row`: whether the panel has the buttons of its island.
 pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
     match w {
-        _ if row || *w == What::Island(Island::Status) => [Still::Row, Still::Marker].into_iter().chain((0..bar::buttons(st, sh, ctx, None).len()).map(Still::Button)).collect(),
+        _ if row || matches!(w, What::Island(i) if keeps_row(st, ctx.monitor, *i)) => {
+            [Still::Row, Still::Marker].into_iter().chain((0..bar::buttons(st, sh, ctx, row_of(st, ctx.monitor, w), None).len()).map(Still::Button)).collect()
+        }
         What::Start => vec![Still::Field],
         _ => vec![],
     }
@@ -311,15 +314,23 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
         start::field(ui);
     }
 }
-/// Whether an island keeps its buttons in sight when it turns into a panel.
 /// How wide the panels with those buttons are.
 pub const PANEL: f32 = 400.0;
-pub fn keeps_row(i: Island) -> bool {
-    i == Island::Status
+/// Whether an island keeps its buttons in sight when it turns into a panel.
+pub fn keeps_row(st: &State, monitor: isize, i: Island) -> bool {
+    i == Island::Status || st.stats_on(monitor).first() == Some(&i)
+}
+/// The island whose buttons a panel keeps, if it keeps any.
+pub fn row_of(st: &State, monitor: isize, w: &What) -> Island {
+    match w {
+        What::Island(i) => *i,
+        What::Widget(i) => st.host(*i, monitor),
+        _ => Island::Status,
+    }
 }
 /// How large an island gets when it turns into a panel.
 pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f32) {
-    if !keeps_row(i) {
+    if !keeps_row(st, ctx.monitor, i) {
         return size(st, sh, ctx, w);
     }
     let (s, row) = (size(st, sh, Ctx { h: ctx.h - bar::H, ..ctx }, w), bar::size(st, sh, ctx, i));
