@@ -3,7 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## Next
+## 0.6.1-light.6
+
+### Read this first
+
+- **This version changes your settings, once.** Look, layout and most other choices are set to the new standard of this edition the first
+  time it starts. Later versions leave your settings alone. Kept: your pins, icons and hidden apps, what is set for single screens, your
+  weather town, accounts, calendars, order of games, language, shortcuts, lyrics on or off, and whether you use Liquid Glass or Blur.
+- **To get your old settings back**: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose `config-before-light-6.toml` in
+  `%LOCALAPPDATA%\Smooth`.
+
+### New
+
+- New standard settings: a dark look with a blue accent and calm animations, slightly smaller; computer stats in one pill; Start above
+  its logo; Steam and the graphics card on the bar; notifications at the top of the screen; a clock with seconds. The bar makes
+  room for windows that cover it. Liquid Glass is clearer and deeper. A first start still begins with Blur.
 
 ### Better
 
@@ -14,6 +28,7 @@ those who use Smooth: what they will notice, in plain words.
 ### Fixed
 
 - The accent colour you choose is shown as it is. On dark glass, blues and dark colours became pale.
+- The Steam pill stays away on a computer without Steam.
 
 ## 0.6.1-light.5
 

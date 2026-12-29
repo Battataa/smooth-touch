@@ -1,4 +1,4 @@
-# Smooth Light 0.6.1-light.5 (beta)
+# Smooth Light 0.6.1-light.6 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -18,13 +18,40 @@ at much less cost.
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
+## New in 0.6.1-light.6
+
+**Read this first**
+
+- **This version changes your settings, once.** Look, layout and most other choices are set to the new standard of this edition the first
+  time it starts. Later versions leave your settings alone. Kept: your pins, icons and hidden apps, what is set for single screens, your
+  weather town, accounts, calendars, order of games, language, shortcuts, lyrics on or off, and whether you use Liquid Glass or Blur.
+- **To get your old settings back**: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose `config-before-light-6.toml` in
+  `%LOCALAPPDATA%\Smooth`.
+
+**New**
+
+- New standard settings: a dark look with a blue accent and calm animations, slightly smaller; computer stats in one pill; Start above
+  its logo; Steam and the graphics card on the bar; notifications at the top of the screen; a clock with seconds. The bar makes
+  room for windows that cover it. Liquid Glass is clearer and deeper. A first start still begins with Blur.
+
+**Better**
+
+- The size slider works live: the bar, the panels and the settings grow and shrink while you drag it.
+- The buttons that come to the song under the pointer, and the colour picker, move with every frame of the monitor.
+- Games in the Steam panel glide aside while you move one, and it stays under the pointer the way you took it.
+
+**Fixed**
+
+- The accent colour you choose is shown as it is. On dark glass, blues and dark colours became pale.
+- The Steam pill stays away on a computer without Steam.
+
 ## Getting this version
 
 **From light.4 or older you have to do it by hand once**, because those versions never look for new ones: quit Smooth, put the new
-`smooth.exe` in place of the old one and start it. Your settings stay. If you used `--install`, run `smooth.exe --install` again with
+`smooth.exe` in place of the old one and start it. If you used `--install`, run `smooth.exe --install` again with
 the new file.
 
-**From now on it updates itself.** The pill tells you when there is a new version of this edition, and one click brings it. Nothing is
+**From light.5 on it updates itself.** The pill tells you when there is a new version of this edition, and one click brings it. Nothing is
 installed without that click. To switch it off: *Settings* → *About* → *Look for new versions*.
 
 ![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
