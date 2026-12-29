@@ -102,6 +102,16 @@ pub fn pick(songs: &[Song], duration: f64) -> Option<&Song> {
     let off = |s: &Song| (s.duration - duration).abs();
     songs.iter().filter(|s| duration > 0.0 && off(s) <= 3.0).min_by(|a, b| off(a).total_cmp(&off(b)))
 }
+/// How much a player that blends songs into each other takes off the end of one.
+const CUT: f64 = 30.0;
+/// The same for a player that ends songs early, as the DJ of Spotify does. When none is as long as that, it is the usual
+/// recording of those that are a little longer: they begin alike.
+pub fn pick_cut(songs: &[Song], duration: f64) -> Option<&Song> {
+    let longer = |s: &&Song| duration > 0.0 && (0.0..=CUT).contains(&(s.duration - duration));
+    let alike = |s: &Song| songs.iter().filter(|o| (o.duration - s.duration).abs() <= 1.0).count();
+    // The first of the most usual ones: the server puts the best on top.
+    pick(songs, duration).or_else(|| songs.iter().filter(longer).rev().max_by_key(|s| alike(s)))
+}
 /// The line at `t`, unless the first one is still to come.
 pub fn line_at(lines: &[Line], t: f64) -> Option<usize> {
     lines.partition_point(|l| l.at <= t).checked_sub(1)
@@ -150,5 +160,13 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!([199.0, 202.9, 210.0, 0.0].map(|d| pick(&s, d).map(|s| s.lines[0].text.as_str())), [Some("a"), Some("c"), None, None]);
         assert!(songs("<html>").is_empty());
+    }
+    #[test]
+    fn a_song_that_is_cut_short_has_the_words_of_the_usual_one() {
+        let all = [210.0, 285.0, 289.0, 290.0, 290.5, 293.0, 330.0].map(|duration| Song { duration, lines: [].into() });
+        let len = |d| pick_cut(&all, d).map(|s| s.duration);
+        assert_eq!(len(270.5), Some(290.0), "not the nearest, which is another edit");
+        assert_eq!(len(284.0), Some(285.0), "one that fits comes first");
+        assert_eq!((len(240.0), len(340.0), len(0.0)), (None, None, None), "too much is missing, too long, unknown");
     }
 }

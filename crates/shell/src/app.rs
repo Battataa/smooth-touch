@@ -2621,7 +2621,9 @@ impl App {
     fn lyrics(&mut self) {
         let song = self.st.music().filter(|t| self.st.cfg.pill.lyrics && t.duration > 0.0);
         let found = song.and_then(|t| Some((self.songs.get(&song_key(t))?, t.duration)));
-        let lines = found.and_then(|(all, length)| Some(lyrics::pick(all.as_ref()?, length).map_or_else(|| [].into(), |s| s.lines.clone())));
+        let cut = song.is_some_and(|t| t.app.to_lowercase().contains("spotify"));
+        let pick = if cut { lyrics::pick_cut } else { lyrics::pick };
+        let lines = found.and_then(|(all, length)| Some(pick(all.as_ref()?, length).map_or_else(|| [].into(), |s| s.lines.clone())));
         // A player may tell the title first and the right length later, after something short was spoken for one. So this is
         // not kept: with the next news of the song it is looked at again.
         let asked = song.is_some_and(|t| lyrics::address(&t.title, &t.artist, t.duration).is_some());
