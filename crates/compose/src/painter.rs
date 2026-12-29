@@ -216,6 +216,8 @@ pub struct Painter<'a> {
     /// What can be seen of the area; anything outside is not worth drawing.
     seen: Rect,
     clips: Vec<Rect>,
+    /// What is drawn is on the move: text stands between two pixels then, as shapes do, and does not hop from one to the next.
+    pub moving: bool,
 }
 
 fn c(v: Color) -> D2D1_COLOR_F {
@@ -234,7 +236,14 @@ impl<'a> Painter<'a> {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
-        Self { dc, gfx, base, scale, room: rect(0.0, 0.0, size.0, size.1), seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
+        Self { dc, gfx, base, scale, room: rect(0.0, 0.0, size.0, size.1), seen: rect(0.0, 0.0, size.0, size.1), clips: vec![], moving: false }
+    }
+    fn how(&self, o: D2D1_DRAW_TEXT_OPTIONS) -> D2D1_DRAW_TEXT_OPTIONS {
+        if self.moving {
+            o | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP
+        } else {
+            o
+        }
     }
     pub fn shared(&self) -> &'a Shared {
         &self.gfx.shared
@@ -383,7 +392,7 @@ impl<'a> Painter<'a> {
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
-            self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, self.how(D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP));
         }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
@@ -415,7 +424,7 @@ impl<'a> Painter<'a> {
                     grow = grow.offset((o.left - o.right) / 2.0, (o.top - o.bottom) / 2.0);
                 }
             }
-            self.dc.DrawText(text, &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.dc.DrawText(text, &f, &r(grow), &b, self.how(D2D1_DRAW_TEXT_OPTIONS_NONE), DWRITE_MEASURING_MODE_NATURAL);
         }
     }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {

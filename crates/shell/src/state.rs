@@ -703,8 +703,6 @@ pub struct State {
     pub displays: Vec<Display>,
     /// The one the settings are changed for, if not for all of them.
     pub only: Option<String>,
-    /// Where the slider for the size is, until everything is that large.
-    pub size: Option<f32>,
     pub claude_ready: bool,
     pub autostart: bool,
     pub glass_open: bool,
@@ -871,7 +869,6 @@ impl State {
             bars: vec![],
             displays: vec![],
             only: None,
-            size: None,
             claude_ready: false,
             autostart: false,
             glass_open: false,

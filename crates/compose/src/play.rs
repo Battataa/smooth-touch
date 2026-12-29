@@ -255,6 +255,11 @@ impl Touch {
         visual.SetOpacity(0.0)?;
         Ok(Touch { visual, size })
     }
+    pub fn resize(&mut self, size: (f32, f32)) -> Result<()> {
+        self.size = size;
+        self.visual.SetSize(Vector2 { X: size.0, Y: size.1 })?;
+        self.visual.SetCenterPoint(Vector3 { X: size.0 / 2.0, Y: size.1 / 2.0, Z: 0.0 })
+    }
     pub fn tint(&self, col: Color) -> Result<()> {
         self.visual.SetBrush(&light(&self.visual.Compositor()?, col)?)
     }

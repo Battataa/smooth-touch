@@ -106,7 +106,7 @@ pub fn colour(link: &Link) {
     });
     let link = link.clone();
     smooth_platform::util::thread("colour", move || {
-        let mut last = None;
+        let (mut last, clock) = (None, crate::jobs::NextFrame::new());
         loop {
             let state = STATE.load(SeqCst);
             let at = AT.load(SeqCst);
@@ -124,7 +124,7 @@ pub fn colour(link: &Link) {
             if state == TAKEN {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(12));
+            clock.wait();
         }
         STATE.store(IDLE, SeqCst);
     });

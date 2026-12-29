@@ -214,6 +214,9 @@ impl App {
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
+                if matches!(s, Slide::Size) {
+                    return self.slide_size(n, r, thick, (x, y));
+                }
                 self.slide(&s, r, thick, x);
             }
             Grab::AccentWheel(r) => {
@@ -577,7 +580,12 @@ impl App {
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
-                self.slide(s, r, thick, x);
+                self.grab_scale = self.screens[n].scale;
+                if matches!(s, Slide::Size) {
+                    self.slide_size(n, r, thick, (x, y));
+                } else {
+                    self.slide(s, r, thick, x);
+                }
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::AccentWheel, Button::Left) => {
@@ -725,6 +733,25 @@ impl App {
         let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
         self.slide_to(s, v.clamp(0.0, 1.0));
     }
+    /// The slider changes along with everything else while it is dragged. So the pointer counts where it would be on the one
+    /// it has taken hold of, and the settings move until the new one is under it.
+    fn slide_size(&mut self, n: usize, r: Rect, thick: bool, (x, y): (f32, f32)) {
+        let was = self.screens[n].scale;
+        let k = was / self.grab_scale;
+        self.slide(&Slide::Size, r, thick, x * k);
+        let k = was / self.screens[n].scale;
+        if k == 1.0 {
+            return;
+        }
+        // What was opened with it comes to its new place now, and not after the next message.
+        self.repaint();
+        let Some(at) = self.screens[n].size_slider() else { return };
+        let v = (self.st.cfg.general.size - General::SIZE_MIN) / (General::SIZE_MAX - General::SIZE_MIN);
+        let by = (x * k - at.x - at.h / 2.0 - (at.w - at.h) * v, y * k - at.cy());
+        let here = self.st.settings_at;
+        let here = self.screens[n].move_settings(&self.st, self.motion, here);
+        self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, (here.0 + by.0, here.1 + by.1));
+    }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
             Slide::Volume => {
@@ -757,11 +784,7 @@ impl App {
                 }
             }
             Slide::Distance => self.set(|c| c.bar.distance = (Bar::DISTANCE_MAX * v).round()),
-            // The slider itself would be another one in the middle of being dragged.
-            Slide::Size => {
-                self.st.size = Some(General::size_at(v));
-                self.dirty |= topic::VIEW;
-            }
+            Slide::Size => self.set(|c| c.general.size = General::size_at(v)),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
             Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),

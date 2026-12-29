@@ -316,7 +316,7 @@ impl Overlay {
         })
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize, covered: bool, game: bool) -> Result<Overlay> {
-        let scale = m.scale * st.cfg.general.size / 100.0;
+        let scale = Self::scale_on(st, m);
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
@@ -335,7 +335,7 @@ impl Overlay {
         shade.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 255, R: 0, G: 0, B: 0 })?)?;
         shade.SetOpacity(0.0)?;
         shade.SetIsVisible(false)?;
-        let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), Self::glow(st))?;
+        let touch = Touch::new(gfx, Self::touch_size(scale), Self::glow(st))?;
         desk.Children()?.InsertAtTop(&shade)?;
         desk.Children()?.InsertAtTop(&touch.visual)?;
         desk.Children()?.InsertAtTop(&bars)?;
@@ -416,6 +416,40 @@ impl Overlay {
             win::visible(input, true);
         }
         Ok(o)
+    }
+    fn scale_on(st: &State, m: &Monitor) -> f32 {
+        m.scale * st.cfg.general.size / 100.0
+    }
+    fn touch_size(scale: f32) -> (f32, f32) {
+        (620.0 * scale, 150.0 * scale)
+    }
+    /// Take on the size of the settings, with everything that is open. `restyle` and `refresh` do the rest.
+    pub fn rescale(&mut self, st: &State) -> Result<()> {
+        let scale = Self::scale_on(st, &self.m);
+        self.scale = scale;
+        self.ctx = Ctx { w: self.m.w as f32 / scale, h: self.m.h as f32 / scale, ..self.ctx };
+        // Larger islands need more room than the window may have now.
+        self.span(self.m.h);
+        let h = (layout::strip(st) * scale).round();
+        self.shade.SetSize(Vector2 { X: self.m.w as f32, Y: h })?;
+        self.shade.SetOffset(windows_numerics::Vector3 { X: 0.0, Y: if self.edge == Edge::Bottom { self.m.h as f32 - h } else { 0.0 }, Z: 0.0 })?;
+        self.touch.resize(Self::touch_size(scale))?;
+        for e in &mut self.notif_islands {
+            if let Some(r) = e.ring.take() {
+                e.surface.glass.content.Children()?.Remove(&r.visual)?;
+            }
+        }
+        // What is out of sight went as far as the old size needed.
+        for (_, c) in self.carriers.iter().filter(|c| !self.side.shows(c.0)) {
+            c.stow()?;
+        }
+        Ok(())
+    }
+    /// Where the slider for the size is, if it is on show.
+    pub fn size_slider(&self) -> Option<Rect> {
+        let f = self.sheet.as_ref()?;
+        let p = f.page.order().into_iter().find(|p| f.page.spot(*p).is_some_and(|s| matches!(s.act, Act::Slide(Slide::Size))))?;
+        Some(f.page.place(p)?.offset(f.rect.x, f.rect.y))
     }
     fn shadow(st: &State) -> (f32, f32) {
         if !st.cfg.look.shadow {
@@ -1920,6 +1954,43 @@ mod tests {
         // If the preview device is lost (`shown == false`), a refresh schedules recovery immediately.
         assert_eq!(plan_thumbs(&a, false, None, &[], t0 + Duration::from_secs(5), delay), ThumbPlan::Wait(t0 + Duration::from_secs(5) + delay));
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
+    }
+    #[test]
+    fn everything_takes_on_another_size_where_it_is() {
+        let easel = crate::ui::tests::Easel::new();
+        win::register().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        // Beside all screens, and out of sight there too.
+        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, primary: true };
+        let gfx = easel.gfx.clone();
+        let motion = Motion { style: smooth_motion::Style::Springy, speed: smooth_motion::Speed::Normal, reduced: false };
+        let what = What::Settings(crate::state::Page::General);
+        let shown = Shown { panel: Some(Panel { what, monitor: 7, from: Rect::default(), at: None }), ..Default::default() };
+        let mut o = Overlay::new(&gfx, &st, &m, true, true).unwrap();
+        o.refresh(&st, motion, &shown, crate::views::topic::ALL).unwrap();
+        let islands = o.bar.len();
+        let one = o.size_slider().expect("the slider is there");
+        for size in [70.0, 150.0, 95.0, 100.0] {
+            st.cfg.general.size = size;
+            o.rescale(&st).unwrap();
+            o.restyle(&st, motion, false, None, None).unwrap();
+            o.refresh(&st, motion, &shown, crate::views::topic::ALL).unwrap();
+            let k = size / 100.0;
+            let at = o.size_slider().expect("and stays there");
+            assert!((at.w - one.w).abs() < 1.0 && (o.ctx.w * k - 1920.0).abs() < 0.5, "{at:?}");
+            // It can be brought back to where the pointer is, in pixels. Up and down there may be no room for that.
+            let here = o.move_settings(&st, motion, st.settings_at);
+            let by = (one.cx() / k - at.cx(), one.cy() / k - at.cy());
+            st.settings_at = o.move_settings(&st, motion, (here.0 + by.0, here.1 + by.1));
+            let now = o.size_slider().unwrap();
+            assert!((now.cx() * k - one.cx()).abs() < 2.0, "{size}: {:?} {one:?}", px(now, k));
+            assert_eq!(o.bar.len(), islands);
+            for (i, s) in &o.bar {
+                let g = s.glass.target().rect;
+                assert!((g.w - s.rect.w * k).abs() < 1.5 && g.bottom() <= 1080.0, "{i:?} at {size}: {g:?}");
+            }
+        }
     }
     #[test]
     fn what_measures_the_computer_shares_an_island() {

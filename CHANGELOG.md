@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### Better
+
+- The size slider works live: the bar, the panels and the settings grow and shrink while you drag it.
+- The buttons that come to the song under the pointer, and the colour picker, move with every frame of the monitor.
+
+### Fixed
+
+- The accent colour you choose is shown as it is. On dark glass, blues and dark colours became pale.
+
 ## 0.6.1-light.5
 
 ### New

@@ -127,8 +127,6 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
-    /// Animates the hover-only music controls fading into the pill.
-    PillHover,
     /// The Start menu of Windows is there although the key is ours.
     Start,
     /// Has a program done something about the click on its message?
@@ -286,6 +284,8 @@ pub struct App {
     pub turned: i32,
     /// The wheel is moving through the song, which has not been told yet.
     pub seeking: bool,
+    /// How large everything was when a slider was taken hold of.
+    pub grab_scale: f32,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -300,6 +300,8 @@ pub struct App {
     active: bool,
     tray_menu: Option<TrayMenu>,
     pill_anim: Option<(Instant, f32, f32)>,
+    /// The frame of the last step of it, and when that was.
+    pill_frame: (u64, Instant),
     passing: Option<Passing>,
     // The world outside.
     /// Screens covered by something that is full screen, those where a window reaches the bar, and those with a maximized window.
@@ -465,6 +467,7 @@ impl App {
             key_used: false,
             turned: 0,
             seeking: false,
+            grab_scale: 1.0,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -475,6 +478,7 @@ impl App {
             active: false,
             tray_menu: None,
             pill_anim: None,
+            pill_frame: (0, Instant::now()),
             covered: vec![],
             reached: vec![],
             maximized: vec![],
@@ -630,6 +634,7 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        self.step_pill();
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -652,7 +657,8 @@ impl App {
                 }
             }
         }
-        let mut next = None::<Instant>;
+        // One step for each frame of the monitor, however many of them it has.
+        let mut next = self.pill_anim.map(|_| now + Duration::from_millis(6));
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
@@ -1144,12 +1150,10 @@ impl App {
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
             Tick::Glass => self.watch_glass(),
-            // Everything is built anew for another size, which would pull a slider from under the pointer.
+            // Other windows make room once the bar has its size.
             Tick::Settled if matches!(self.grab, crate::input::Grab::Slide(..)) => self.after(Tick::Settled, 300),
             Tick::Settled => {
-                if let Some(size) = self.st.size.take() {
-                    self.set(|c| c.general.size = size);
-                }
+                self.fit_icons();
                 self.reserve();
                 self.look_around();
             }
@@ -1177,24 +1181,6 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
-            Tick::PillHover => {
-                if let Some((start, from, to)) = self.pill_anim {
-                    const DUR: f32 = 0.22;
-                    let t = (start.elapsed().as_secs_f32() / DUR).clamp(0.0, 1.0);
-                    // Smooth cubic ease-out.
-                    let eased = 1.0 - (1.0 - t).powi(3);
-                    self.st.pill_btn_alpha = from + (to - from) * eased;
-                    if t >= 1.0 {
-                        self.st.pill_btn_alpha = to;
-                        self.pill_anim = None;
-                    } else {
-                        self.after(Tick::PillHover, 16);
-                    }
-                    if self.st.pill(self.st.main) == Pill::Media {
-                        self.dirty |= topic::PILL;
-                    }
-                }
-            }
             Tick::Start => self.replace_start(),
             Tick::Answer => {
                 if let Some((id, _)) = self.unanswered.take().filter(|u| u.1 == wins::foreground()) {
@@ -2302,6 +2288,15 @@ impl App {
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
         self.st.bars = self.screens.iter().map(|s| s.m.id).collect();
+        self.fit_icons();
+        self.restyle();
+        // Both take a while to answer, and the panel that shows them should open complete.
+        let _ = self.to.light.send(power::Cmd::Refresh);
+        let _ = self.to.power.send(power::Pick::Refresh);
+        Ok(())
+    }
+    /// Pictures as fine as the largest bar needs them.
+    fn fit_icons(&mut self) {
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -2311,11 +2306,24 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
         }
         self.fetch_covers(false);
+        self.dirty |= topic::VIEW;
+    }
+    /// Everything takes on another size where it is, as fast as a slider asks for it.
+    fn rescale(&mut self) {
+        let mut done = true;
+        for s in &mut self.screens {
+            done &= s.rescale(&self.st).is_ok();
+        }
+        if !done {
+            return self.start_over();
+        }
         self.restyle();
-        // Both take a while to answer, and the panel that shows them should open complete.
-        let _ = self.to.light.send(power::Cmd::Refresh);
-        let _ = self.to.power.send(power::Pick::Refresh);
-        Ok(())
+        self.later(Tick::Settled, 300);
+    }
+    /// What has changed is on the screen before anything else happens.
+    pub fn repaint(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty);
+        self.refresh(dirty);
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
@@ -3310,7 +3318,25 @@ impl App {
             return;
         }
         self.pill_anim = Some((Instant::now(), self.st.pill_btn_alpha, to));
-        self.after(Tick::PillHover, 16);
+    }
+    /// The buttons and the title change places a little further.
+    fn step_pill(&mut self) {
+        const TIME: f32 = 0.22;
+        let Some((start, from, to)) = self.pill_anim else { return };
+        // Whatever else happens in between must not paint the same frame twice.
+        let (frame, now) = (smooth_compose::glass::FRAMES.load(Relaxed), Instant::now());
+        if self.pill_frame.0 == frame && now < self.pill_frame.1 + Duration::from_millis(40) {
+            return;
+        }
+        self.pill_frame = (frame, now);
+        let t = (now.saturating_duration_since(start).as_secs_f32() / TIME).min(1.0);
+        self.st.pill_btn_alpha = to + (from - to) * (1.0 - t).powi(3);
+        if t >= 1.0 {
+            self.pill_anim = None;
+        }
+        if self.st.pill(self.st.main) == Pill::Media {
+            self.dirty |= topic::PILL;
+        }
     }
     fn schedule_island_tick(&mut self) {
         self.cancel(Tick::NotifIsland);
@@ -3669,13 +3695,15 @@ impl App {
         if was.home.prefer_spotify != now.home.prefer_spotify {
             let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
+        if was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
             }
+        } else if was.general.size != now.general.size {
+            self.rescale();
         }
         let g = |c: &Config| {
             let g = &c.general;

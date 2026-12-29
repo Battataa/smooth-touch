@@ -190,6 +190,23 @@ fn compositor_clock() -> Option<Clock> {
     }
 }
 
+/// Waits for the next frame of the monitor, whatever its rate is.
+pub struct NextFrame(Option<Clock>);
+impl NextFrame {
+    pub fn new() -> NextFrame {
+        NextFrame(compositor_clock())
+    }
+    pub fn wait(&self) {
+        let start = Instant::now();
+        // `DwmFlush` waits for the next time that something is drawn, and that may be a frame later.
+        let ok = self.0.is_some_and(|wait| unsafe { wait(0, std::ptr::null(), 100) } == 0) || unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+        // It returns at once when there is nothing to wait for.
+        if !ok || start.elapsed() < Duration::from_micros(50) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 /// Wakes the interface once for every frame of the monitor while something moves. The timers of Windows are too coarse
 /// for that: they come 64 times a second.
 pub struct Frames(Sender<()>);
@@ -198,15 +215,9 @@ impl Frames {
         let (tx, rx) = channel::<()>();
         let link = link.clone();
         thread("frames", move || {
-            let clock = compositor_clock();
+            let clock = NextFrame::new();
             while rx.recv().is_ok() {
-                let start = Instant::now();
-                // `DwmFlush` waits for the next time that something is drawn, and that may be a frame later.
-                let ok = clock.is_some_and(|wait| unsafe { wait(0, std::ptr::null(), 100) } == 0) || unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
-                // It returns at once when there is nothing to wait for.
-                if !ok || start.elapsed() < Duration::from_micros(50) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                clock.wait();
                 // However often it was asked for meanwhile.
                 while rx.try_recv().is_ok() {}
                 smooth_compose::glass::FRAMES.fetch_add(1, SeqCst);

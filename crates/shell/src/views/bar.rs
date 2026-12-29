@@ -1198,7 +1198,9 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
             let clip_r = rect(cover_right + 2.0, 2.0, pill_right - cover_right - 6.0, f.h - 4.0);
             let travel = f.h;
             let text_off = -alpha * travel;
+            let slides = alpha > 0.0 && alpha < 1.0;
             f.add(shown, |ui, r| {
+                ui.p.moving = slides;
                 if alpha < 0.99 {
                     let full = ui.p.measure(&t.title, 13.0, 600);
                     let second = st.lyric().unwrap_or(&t.artist);
@@ -1218,6 +1220,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
                         ui.p.unclip();
                     }
                 }
+                ui.p.moving = false;
             });
             if how == Beside::Playback && t.duration > 0.0 {
                 let from = f.x - shown;
@@ -1271,6 +1274,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
                         let btn_off = (1.0 - alpha) * travel;
                         let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
                         ui.p.clip(clip_r);
+                        ui.p.moving = slides;
                         for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
                             let bx = x0 + idx as f32 * btn_w;
                             let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
@@ -1285,6 +1289,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
                                 ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
                             }
                         }
+                        ui.p.moving = false;
                         ui.p.unclip();
                     }
                 });
