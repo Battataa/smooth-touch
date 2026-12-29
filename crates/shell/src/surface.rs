@@ -1318,6 +1318,7 @@ impl Surface {
                 return Ok(());
             }
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
+            let live = crate::overlay::previews(&before.0, what);
             let enter = || -> Result<()> {
                 if into.is_zero() {
                     return Ok(());
@@ -1325,6 +1326,10 @@ impl Surface {
                 let (ax, ay) = self.glass.anchor();
                 for v in next.layers().into_iter().take(if stays { 2 } else { usize::MAX }) {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
+                    // The live pictures on it are not made larger, so it must not be either.
+                    if live {
+                        continue;
+                    }
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
                     zoom(v, Some(0.95), 1.0, into * 3)?;

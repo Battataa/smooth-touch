@@ -40,6 +40,8 @@ those who use Smooth: what they will notice, in plain words.
   brought the app forward.
 - A Steam download that was called off stayed on the bar as paused.
 - Window previews flickered, most of all while a video was playing.
+- From the previews of one app to the next, whole panels slid past each other and pictures stood out at the sides. Now the panel
+  goes over to the next app, and nothing shows outside of it.
 - The colour picker flickered and could show the window underneath.
 - A hidden bar came back, and Alt+Tab began, with an old picture in the glass.
 - Memory kept growing while you used it. Windows keeps a part of every magnifier that is closed, so those behind the

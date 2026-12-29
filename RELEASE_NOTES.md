@@ -40,6 +40,7 @@ installed without that click. To switch it off: *Settings* → *About* → *Look
 - **Start above its logo**, as a panel of its own, if you like: *Bar* → *Open Start above the logo*.
 - **Updates**, as described above.
 - A click on a notification opens what it is about, such as the chat, when its app listens for clicks.
+- Smoother from the window previews of one app to those of the next: panels no longer slide past each other.
 - Fixed: notifications you cleared came back after a restart; a Steam download that was called off stayed on the bar as paused; memory
   kept growing, because Windows keeps a part of every magnifier that is closed.
 

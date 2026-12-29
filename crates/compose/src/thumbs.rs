@@ -60,6 +60,10 @@ pub struct Thumbs {
     /// Source windows for which DWM could not provide a thumbnail on the last apply.
     failed: Vec<isize>,
     last_opacity: u8,
+    /// Nothing of them may show outside of this, with corners as round as that.
+    within: Option<(Rect, f32)>,
+    /// `within` has changed since the last commit.
+    recut: bool,
 }
 
 struct Pic {
@@ -105,7 +109,7 @@ fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], before: vec![], wanted: vec![], failed: vec![], last_opacity: 255 }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], before: vec![], wanted: vec![], failed: vec![], last_opacity: 255, within: None, recut: false }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -117,6 +121,7 @@ impl Thumbs {
         }
         if self.tree.is_none() {
             self.tree = Tree::new(self.win);
+            self.cut();
         }
         self.tree.as_ref()
     }
@@ -140,6 +145,26 @@ impl Thumbs {
         self.clear();
         self.tree = None;
     }
+    /// Cut off what reaches out of this, such as a panel that is still on its way to another size. It is seen with the
+    /// next `show`. Returns whether that is a change.
+    pub fn keep_within(&mut self, r: Option<(Rect, f32)>) -> bool {
+        let new = self.within != r;
+        if new {
+            self.within = r;
+            self.recut = true;
+            self.cut();
+        }
+        new
+    }
+    fn cut(&self) {
+        let Some(t) = &self.tree else { return };
+        let _ = unsafe {
+            match self.within {
+                Some((r, radius)) => rounded(&t.dev, r, radius).and_then(|c| t.host.SetClip(&c)),
+                None => t.host.SetClip(None),
+            }
+        };
+    }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
         self.show_opacity(list, radius, 1.0);
@@ -150,7 +175,7 @@ impl Thumbs {
         if !self.healthy() {
             self.recover();
         }
-        if self.wanted == list && self.last_opacity == alpha {
+        if self.wanted == list && self.last_opacity == alpha && !self.recut {
             return;
         }
         self.apply(list, radius, true, alpha);
@@ -174,6 +199,7 @@ impl Thumbs {
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
         self.last_opacity = alpha;
+        self.recut = false;
     }
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool, alpha: u8) {
         let mut old = std::mem::take(&mut self.shown);
@@ -353,14 +379,13 @@ impl Pic {
     }
 }
 
-fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionVisual2> {
+fn rounded(dev: &IDCompositionDesktopDevice, r: Rect, radius: f32) -> Result<IDCompositionRectangleClip> {
     unsafe {
-        let v: IDCompositionVisual2 = v.cast()?;
-        let clip = t.dev.CreateRectangleClip()?;
-        clip.SetLeft2(0.0)?;
-        clip.SetTop2(0.0)?;
-        clip.SetRight2(at.w)?;
-        clip.SetBottom2(at.h)?;
+        let clip = dev.CreateRectangleClip()?;
+        clip.SetLeft2(r.x)?;
+        clip.SetTop2(r.y)?;
+        clip.SetRight2(r.right())?;
+        clip.SetBottom2(r.bottom())?;
         clip.SetTopLeftRadiusX2(radius)?;
         clip.SetTopLeftRadiusY2(radius)?;
         clip.SetTopRightRadiusX2(radius)?;
@@ -369,6 +394,14 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionV
         clip.SetBottomLeftRadiusY2(radius)?;
         clip.SetBottomRightRadiusX2(radius)?;
         clip.SetBottomRightRadiusY2(radius)?;
+        Ok(clip)
+    }
+}
+
+fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionVisual2> {
+    unsafe {
+        let v: IDCompositionVisual2 = v.cast()?;
+        let clip = rounded(&t.dev, rect(0.0, 0.0, at.w, at.h), radius)?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2::translation(at.x, at.y))?;
         page.SetClip(&clip)?;

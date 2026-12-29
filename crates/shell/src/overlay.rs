@@ -908,11 +908,12 @@ impl Overlay {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
-                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)) | (What::Tip(_), What::Tip(_)));
+                    let quick = s.what == p.what || previews(&s.what, &p.what) || matches!((&s.what, &p.what), (What::Tip(_), What::Tip(_)));
                     let spring = if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) };
                     // From one island to the next, the content comes from the side that one is on.
                     let side = p.from.cx() - s.owner;
-                    let beside = side.abs() > 1.0 && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
+                    // Not from app to app: the live pictures do not slide along, and whole panels would pass behind them.
+                    let beside = side.abs() > 1.0 && !previews(&s.what, &p.what) && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
                     let turn = spring.filter(|_| beside).and_then(|_| Turn::new(motion, (side.signum(), 0.0)));
                     s.owner = p.from.cx();
                     note(s.update(&cx, &p.what, r, dirty, spring, turn));
@@ -1178,6 +1179,7 @@ impl Overlay {
     fn pictures(&mut self, motion: Motion) {
         let now = Instant::now();
         let (list, _) = self.wanted_pictures_at(now);
+        self.cut_pictures(now);
         let is_switcher = self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher);
         if list.is_empty() {
             self.thumbs.clear();
@@ -1249,6 +1251,15 @@ impl Overlay {
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         self.wanted_pictures_at(Instant::now()).0
+    }
+    /// A panel that changes its size may still be too small for its pictures, or already for those from before.
+    fn cut_pictures(&mut self, now: Instant) -> bool {
+        let alone = self.sheet.is_none() && self.cargo.is_none();
+        let within = self.pop.as_ref().filter(|s| alone && !s.page.out.thumbs.is_empty()).map(|s| {
+            let g = if s.glass.settled(now) { s.glass.target() } else { s.glass.shape(now) };
+            (g.rect, g.radius)
+        });
+        self.thumbs.keep_within(within)
     }
     /// Thumbnail destinations in pixels at `now`, following the live animated glass shape.
     fn wanted_pictures_at(&self, now: Instant) -> (Vec<(isize, Rect)>, bool) {
@@ -1741,6 +1752,7 @@ impl Overlay {
             self.freshen();
         }
         let (list, moving) = self.wanted_pictures_at(now);
+        let recut = self.cut_pictures(now);
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
@@ -1749,7 +1761,7 @@ impl Overlay {
                 self.thumbs.show_opacity(&list, 9.0 * self.scale, 0.0);
                 soon(Some(now + Duration::from_millis(8)));
             }
-        } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || self.thumbs_fade.is_some()) {
+        } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || recut || self.thumbs_fade.is_some()) {
             let alpha = self.thumb_alpha(now);
             self.thumbs.show_opacity(&list, 9.0 * self.scale, alpha);
             if self.thumbs_fade.is_some_and(|(start, delay, dur)| now.saturating_duration_since(start) >= delay + dur) {
@@ -1833,6 +1845,11 @@ enum ThumbPlan {
     Shown,
     Keep,
     Wait(Instant),
+}
+
+/// From the windows of one app to those of the next.
+pub fn previews(from: &What, to: &What) -> bool {
+    matches!((from, to), (What::Windows(_), What::Windows(_)))
 }
 
 /// The first pictures come into view this fast.
