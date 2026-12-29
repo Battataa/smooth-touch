@@ -15,6 +15,8 @@ those who use Smooth: what they will notice, in plain words.
 - **New animations**, by Darkmuzishn0001. Islands open, close and switch along drawn curves, content slides instead of fading, app
   icons grow together with their island, and windows minimise into their icon. Springs can be switched off.
 - **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
+- **Updates of this edition**: Smooth now looks for new versions of this edition, betas included, and no longer offers the original in
+  its place.
 - **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
   T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
 - **Choose what stands beside the song**: the sound wave, whose place the buttons take under the pointer, buttons that are always

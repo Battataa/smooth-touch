@@ -3,7 +3,7 @@
 Smooth Light is an unofficial, modified edition. Nearly all of it was made by other people.
 
 - **[fursonek](https://github.com/fursonek)** and the [contributors to Smooth](https://github.com/fursonek/smooth/graphs/contributors):
-  the program itself, [fursonek/smooth](https://github.com/fursonek/smooth), version 0.6.0.
+  the program itself, [fursonek/smooth](https://github.com/fursonek/smooth), as of 29 December 2026.
 - **[123gg456atonix](https://github.com/123gg456atonix)**: the [fork](https://github.com/123gg456atonix/smooth) this edition is built on
   (v0.6.0-fork.2), with the Liquid Glass material, Wallpaper Engine support, press styles, the custom logo and more.
 - **[ChamathSadaru](https://github.com/ChamathSadaru)**: notifications at the top of the screen, with the countdown ring and stacking
