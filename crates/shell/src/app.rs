@@ -119,6 +119,8 @@ pub enum Tick {
     Glass,
     /// The sliders for the place and the size of the bar are at rest.
     Settled,
+    /// A cover that was put down is at its place.
+    Landed,
     Display,
     Trim,
     /// The wheel has stopped on the bar of a song.
@@ -302,6 +304,11 @@ pub struct App {
     pill_anim: Option<(Instant, f32, f32)>,
     /// The frame of the last step of it, and when that was.
     pill_frame: (u64, Instant),
+    /// Where a cover is held, from its middle.
+    pub game_grip: (f32, f32),
+    /// How fast the list goes on under it, and its last step.
+    pub game_pull: f32,
+    pub pull_frame: (u64, Instant),
     passing: Option<Passing>,
     // The world outside.
     /// Screens covered by something that is full screen, those where a window reaches the bar, and those with a maximized window.
@@ -388,6 +395,18 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 /// The names of the apps that share a program with others, for `tasks::match_window`.
 fn shared(apps: &[os::apps::App]) -> Vec<&str> {
     apps.iter().map(|a| if a.shared { a.name.as_str() } else { "" }).collect()
+}
+
+/// How long the last step was ago, if the monitor has come to another frame since. Whatever else happens in between must
+/// not paint the same one twice.
+pub fn new_frame(last: &mut (u64, Instant)) -> Option<Duration> {
+    let (frame, now) = (smooth_compose::glass::FRAMES.load(Relaxed), Instant::now());
+    let past = now.saturating_duration_since(last.1);
+    if last.0 == frame && past < Duration::from_millis(40) {
+        return None;
+    }
+    *last = (frame, now);
+    Some(past)
 }
 
 impl App {
@@ -479,6 +498,9 @@ impl App {
             tray_menu: None,
             pill_anim: None,
             pill_frame: (0, Instant::now()),
+            game_grip: (0.0, 0.0),
+            game_pull: 0.0,
+            pull_frame: (0, Instant::now()),
             covered: vec![],
             reached: vec![],
             maximized: vec![],
@@ -635,6 +657,7 @@ impl App {
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         self.step_pill();
+        self.pull_list();
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -658,7 +681,7 @@ impl App {
             }
         }
         // One step for each frame of the monitor, however many of them it has.
-        let mut next = self.pill_anim.map(|_| now + Duration::from_millis(6));
+        let mut next = (self.pill_anim.is_some() || self.game_pull != 0.0).then(|| now + Duration::from_millis(6));
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
@@ -1156,6 +1179,12 @@ impl App {
                 self.fit_icons();
                 self.reserve();
                 self.look_around();
+            }
+            Tick::Landed => {
+                if !matches!(self.grab, crate::input::Grab::Game(..)) {
+                    self.st.lifted = None;
+                    self.dirty |= topic::STEAM;
+                }
             }
             Tick::Display => self.rebuild(),
             Tick::Seek => self.seek(),
@@ -3323,13 +3352,10 @@ impl App {
     fn step_pill(&mut self) {
         const TIME: f32 = 0.22;
         let Some((start, from, to)) = self.pill_anim else { return };
-        // Whatever else happens in between must not paint the same frame twice.
-        let (frame, now) = (smooth_compose::glass::FRAMES.load(Relaxed), Instant::now());
-        if self.pill_frame.0 == frame && now < self.pill_frame.1 + Duration::from_millis(40) {
+        if new_frame(&mut self.pill_frame).is_none() {
             return;
         }
-        self.pill_frame = (frame, now);
-        let t = (now.saturating_duration_since(start).as_secs_f32() / TIME).min(1.0);
+        let t = (start.elapsed().as_secs_f32() / TIME).min(1.0);
         self.st.pill_btn_alpha = to + (from - to) * (1.0 - t).powi(3);
         if t >= 1.0 {
             self.pill_anim = None;

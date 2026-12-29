@@ -209,6 +209,8 @@ pub struct Out {
     /// What lies under the chosen tab; it glides too.
     pub under: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    /// Parts of a scrolled list that change places. They are not painted with it, but glide, each as a picture of its own.
+    pub tiles: Vec<(String, Rect)>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
@@ -227,6 +229,8 @@ pub struct Ui<'a, 'p> {
     pub ctx: Ctx,
     /// For a picture: there is no compositor that would lay anything under it.
     pub flat: bool,
+    /// For the picture of one of the `tiles`.
+    pub lone: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -248,7 +252,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx, flat: false }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, flat: false, lone: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }

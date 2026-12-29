@@ -9,6 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - The size slider works live: the bar, the panels and the settings grow and shrink while you drag it.
 - The buttons that come to the song under the pointer, and the colour picker, move with every frame of the monitor.
+- Games in the Steam panel glide aside while you move one, and it stays under the pointer the way you took it.
 
 ### Fixed
 

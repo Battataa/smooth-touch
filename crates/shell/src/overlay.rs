@@ -1958,7 +1958,8 @@ mod tests {
     #[test]
     fn everything_takes_on_another_size_where_it_is() {
         let easel = crate::ui::tests::Easel::new();
-        win::register().unwrap();
+        // Another test may have done it already.
+        let _ = win::register();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         // Beside all screens, and out of sight there too.
@@ -1991,6 +1992,56 @@ mod tests {
                 assert!((g.w - s.rect.w * k).abs() < 1.5 && g.bottom() <= 1080.0, "{i:?} at {size}: {g:?}");
             }
         }
+    }
+    #[test]
+    fn covers_only_move_while_one_is_dragged() {
+        let easel = crate::ui::tests::Easel::new();
+        // Another test may have done it already.
+        let _ = win::register();
+        let mut st = crate::ui::tests::state();
+        st.steam.exe = "steam.exe".into();
+        st.cfg.bar.order.push(Island::Steam);
+        for i in 0..24 {
+            let b = smooth_compose::Bitmap::new(600, 900, vec![200; 600 * 900 * 4]);
+            st.icons.borrow_mut().insert(format!("{}{i}", crate::icons::COVER), Some(b));
+            st.steam.games.push(smooth_core::steam::Game { id: i.to_string(), name: format!("Game {i:02}"), installed: true, ..Default::default() });
+        }
+        st.cfg.steam.order = (0..24).map(|i| i.to_string()).collect();
+        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, primary: true };
+        let gfx = easel.gfx.clone();
+        let motion = Motion { style: smooth_motion::Style::Springy, speed: smooth_motion::Speed::Normal, reduced: false };
+        let shown = Shown { panel: Some(Panel { what: What::Widget(Island::Steam), monitor: 7, from: Rect::default(), at: None }), ..Default::default() };
+        let mut o = Overlay::new(&gfx, &st, &m, true, true).unwrap();
+        o.refresh(&st, motion, &shown, crate::views::topic::ALL).unwrap();
+        let slot = [Slot::Pop, Slot::Bar(Island::Steam)].into_iter().find(|s| o.surface(*s).is_some_and(|f| f.page.list().is_some())).expect("the list is there");
+        let tiles = |o: &mut Overlay| o.surface(slot).unwrap().page.tiles();
+        assert!(tiles(&mut o).is_empty(), "at rest the list is one picture");
+        st.lifted = Some(("0".into(), 200.0, 200.0));
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+        let before = tiles(&mut o);
+        assert!(before.len() >= 14 && !before.contains_key("0"), "{}", before.len());
+        let mut times = vec![];
+        for to in 1..5 {
+            smooth_core::layout::move_item(&mut st.cfg.steam.order, to - 1, to);
+            let t = std::time::Instant::now();
+            o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+            times.push(t.elapsed().as_micros() as f32 / 1000.0);
+        }
+        println!("a swap takes {times:?} ms");
+        let after = tiles(&mut o);
+        for (k, (picture, r)) in &before {
+            let (now, to) = &after[k];
+            assert!(picture == now, "{k} was painted again");
+            assert_eq!(r != to, k.is_empty() || (1..5).any(|i| i.to_string() == *k), "{k}");
+        }
+        // Another one is taken before the first has landed.
+        st.lifted = Some(("5".into(), 200.0, 200.0));
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+        let other = tiles(&mut o);
+        assert!(other.contains_key("0") && !other.contains_key("5") && other[""].1 == after["5"].1);
+        st.lifted = None;
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+        assert!(tiles(&mut o).is_empty());
     }
     #[test]
     fn what_measures_the_computer_shares_an_island() {

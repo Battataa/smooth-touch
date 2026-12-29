@@ -328,6 +328,11 @@ fn spot<'a>(ui: &'a mut Ui, g: &Game, r: Rect) -> &'a mut Spot {
 fn tile(ui: &mut Ui, g: &Game, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     spot(ui, g, r).drag = Some(g.id.clone());
+    if let Some(l) = st.lifted.as_ref().filter(|_| !ui.lone && !ui.flat) {
+        // The gap has no name, as it may be another game's a moment later.
+        let key = if l.0 == g.id { String::new() } else { g.id.clone() };
+        return ui.out.tiles.push((key, r));
+    }
     if !ui.p.sees(r) {
         return;
     }

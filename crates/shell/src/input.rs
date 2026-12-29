@@ -1,6 +1,6 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
-use crate::app::{App, Tick};
+use crate::app::{new_frame, App, Tick};
 use crate::layout::GAP;
 use crate::overlay::{in_the_middle, Cargo, Panel, Side, Slot};
 use crate::state::*;
@@ -182,7 +182,10 @@ impl App {
                         self.drag_app(n, x);
                     }
                     (_, Some(id)) if far > APP_DRAG && self.panel() == Some(&What::Widget(Island::Steam)) => {
-                        let (slot, place) = (*slot, *place);
+                        let (slot, place, px, py) = (*slot, *place, *px, *py);
+                        // It stays under the pointer the way it was taken.
+                        let middle = self.screens[n].spot(slot, place).map_or((px, py), |s| s.1.center_point());
+                        self.game_grip = (px - middle.0, py - middle.1);
                         self.hide_tip();
                         self.feel(n, slot, place, None);
                         // The highlight would stay behind.
@@ -875,31 +878,35 @@ impl App {
     fn drag_game(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Game(id, _, slot) = &self.grab else { return };
         let (id, slot) = (id.clone(), *slot);
-        let scale = self.screens[n].scale;
-        let held = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
-            let (x, y) = (x - s.rect.x, y - s.rect.y);
+        let (scale, grip) = (self.screens[n].scale, self.game_grip);
+        let mut pull = 0.0;
+        let held = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+            let edge = y - s.rect.y;
+            let (x, y) = (x - s.rect.x - grip.0, edge - grip.1);
             // The view puts it under the pointer first; from then on it is led by hand.
             if s.page.out.sprites.iter().any(|p| p.key == id) {
                 let _ = s.page.carry(&id, x, Some(y), scale);
             }
-            // At the edge of the list the rest of it comes into view.
+            // At the edge of the list the rest of it comes into view, the faster the further out the pointer is.
             if let Some(a) = s.page.list() {
-                let by = if y < a.y + 24.0 {
-                    -16.0
-                } else if y > a.bottom() - 24.0 {
-                    16.0
-                } else {
-                    0.0
-                };
-                if by != 0.0 {
-                    let _ = s.page.nudge(cx, &s.what.clone(), by);
-                }
+                const EDGE: f32 = 32.0;
+                let out = (edge - (a.bottom() - EDGE)).max(0.0) - (a.y + EDGE - edge).max(0.0);
+                pull = (out / EDGE).clamp(-1.5, 1.5) * 700.0;
             }
             (x, y)
         });
         // The panel may have been closed in the meantime.
-        let Some((px, py)) = held else { return };
-        if self.st.lifted.is_none() {
+        let Some((px, py)) = held else {
+            self.game_pull = 0.0;
+            return;
+        };
+        if self.game_pull == 0.0 {
+            self.pull_frame.1 = Instant::now();
+        }
+        self.game_pull = pull;
+        // The one before may still be on its way to its place.
+        self.cancel(Tick::Landed);
+        if self.st.lifted.as_ref().is_none_or(|l| l.0 != id) {
             self.st.lifted = Some((id.clone(), px, py));
             self.dirty |= topic::STEAM;
         }
@@ -908,14 +915,47 @@ impl App {
         let (ids, centres): (Vec<String>, Vec<_>) = all.unzip();
         let Some(from) = ids.iter().position(|i| *i == id) else { return };
         if let Some(to) = drop_place(&centres, px, py).filter(|to| *to != from) {
-            self.set(|c| rearrange(&mut c.steam.order, &ids, from, to));
+            // Only the covers have to know. Everything that follows from other settings would take longer than a frame.
+            rearrange(&mut self.st.cfg.steam.order, &ids, from, to);
+            self.unsaved.config = true;
+            self.after(Tick::Save, 400);
+            self.dirty |= topic::STEAM;
         }
     }
+    /// The list goes on under a cover that is held at its edge, a little with each frame of the monitor.
+    pub fn pull_list(&mut self) {
+        if self.game_pull == 0.0 {
+            return;
+        }
+        let Grab::Game(_, win, slot) = &self.grab else {
+            self.game_pull = 0.0;
+            return;
+        };
+        let (slot, Some(n)) = (*slot, self.index(*win)) else { return };
+        let Some(past) = new_frame(&mut self.pull_frame) else { return };
+        let by = self.game_pull * past.as_secs_f32().min(0.05);
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.nudge(cx, &s.what.clone(), by));
+        let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
+        self.drag_game(n, x, y);
+    }
     fn drop_game(&mut self, win: isize, slot: Slot) {
-        self.st.lifted = None;
+        self.game_pull = 0.0;
         self.dirty |= topic::STEAM;
-        if let Some(n) = self.index(win) {
-            let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
+        // It glides to its place, and is part of the list again when it is there.
+        let id = self.st.lifted.as_ref().map(|l| l.0.clone());
+        let place = self.index(win).and_then(|n| {
+            self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+                s.page.held = None;
+                let p = s.page.order().into_iter().find(|p| s.page.spot(*p).is_some_and(|x| x.drag.is_some() && x.drag == id))?;
+                Some(s.page.place(p)?.center_point())
+            })?
+        });
+        match (&mut self.st.lifted, place) {
+            (Some(l), Some((x, y))) if !self.motion.reduced => {
+                (l.1, l.2) = (x, y);
+                self.later(Tick::Landed, 300);
+            }
+            (l, _) => *l = None,
         }
     }
     /// Can this island be dragged now? The settings may stay open meanwhile: they are what says that it can.

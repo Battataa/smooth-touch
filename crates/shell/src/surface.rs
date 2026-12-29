@@ -70,6 +70,8 @@ struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    /// See `Out::tiles`, with where each of them is or is going.
+    tiles: HashMap<String, (Layer, Rect)>,
     hover: Frame,
     /// The spot that has grown under the pointer, painted once more above the strips.
     risen: Option<(usize, Rect, Layer)>,
@@ -106,7 +108,24 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, risen: None, ring: None, focus: None, caret: None, thumb, held: false, area, total, scroll: 0.0, day, out: Out::default() })
+        Ok(Body {
+            clip,
+            scroller,
+            strips: BTreeMap::new(),
+            tiles: HashMap::new(),
+            hover,
+            risen: None,
+            ring: None,
+            focus: None,
+            caret: None,
+            thumb,
+            held: false,
+            area,
+            total,
+            scroll: 0.0,
+            day,
+            out: Out::default(),
+        })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -153,10 +172,11 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        self.lay_tiles(cx, w)?;
         if again {
             match self.risen.take() {
                 Some((i, r, l)) if self.out.spots.get(i).is_some_and(|s| s.grows && s.r == r) => {
-                    self.copy(cx, w, r, &l)?;
+                    self.copy(cx, w, r, &l, 2.0)?;
                     self.risen = Some((i, r, l));
                 }
                 Some((.., l)) => kids.Remove(&l.visual)?,
@@ -194,9 +214,53 @@ impl Body {
         }
         Ok(())
     }
-    /// Paint what is at `r` into a layer of its own, sharp enough to grow.
-    fn copy(&self, cx: &Cx, w: &What, r: Rect, l: &Layer) -> Result<()> {
-        l.paint(r.w, r.h, cx.scale * 2.0, |p| p.inner(rect(-r.x, -r.y, self.area.w, self.total), |p| views::body(&mut Ui::new(p, cx.st, cx.ctx), w)))?;
+    /// Pictures for what changes places, as far as it is near the view. They are painted once and only move from then on.
+    fn lay_tiles(&mut self, cx: &Cx, w: &What) -> Result<()> {
+        if self.tiles.is_empty() && self.out.tiles.is_empty() {
+            return Ok(());
+        }
+        let k = cx.scale;
+        let kids = self.scroller.Children()?;
+        let (list, mut old) = (std::mem::take(&mut self.out.tiles), std::mem::take(&mut self.tiles));
+        for (key, r) in &list {
+            let near = r.bottom() > self.scroll - r.h && r.y < self.scroll + self.area.h + r.h;
+            let q = px(*r, k);
+            let (l, moves) = match old.remove(key) {
+                Some((l, was)) => {
+                    if was != *r {
+                        glide(&l.visual, q.x, q.y, cx.motion.follow())?;
+                    }
+                    (l, was != *r)
+                }
+                None if near => {
+                    let l = cx.gfx.layer()?;
+                    self.copy(cx, w, *r, &l, 1.0)?;
+                    glide(&l.visual, q.x, q.y, None)?;
+                    kids.InsertBelow(&l.visual, &self.hover.visual)?;
+                    (l, true)
+                }
+                None => continue,
+            };
+            if moves && self.limit() > 0.0 {
+                soft_edges(cx.gfx, &l, &self.scroller.cast()?, q.y, self.area.h * k, self.total * k, 26.0 * k)?;
+            }
+            self.tiles.insert(key.clone(), (l, *r));
+        }
+        for (l, _) in old.into_values() {
+            kids.Remove(&l.visual)?;
+        }
+        self.out.tiles = list;
+        Ok(())
+    }
+    /// Paint what is at `r` into a layer of its own, with so many times the pixels if it may grow.
+    fn copy(&self, cx: &Cx, w: &What, r: Rect, l: &Layer, more: f32) -> Result<()> {
+        l.paint(r.w, r.h, cx.scale * more, |p| {
+            p.inner(rect(-r.x, -r.y, self.area.w, self.total), |p| {
+                let mut ui = Ui::new(p, cx.st, cx.ctx);
+                ui.lone = true;
+                views::body(&mut ui, w)
+            })
+        })?;
         l.stretch()?;
         let q = px(r, cx.scale);
         l.visual.SetSize(Vector2 { X: q.w, Y: q.h })
@@ -217,7 +281,7 @@ impl Body {
             let k = cx.scale;
             let q = px(r, k);
             let l = cx.gfx.layer()?;
-            self.copy(cx, w, r, &l)?;
+            self.copy(cx, w, r, &l, 2.0)?;
             l.visual.SetOffset(Vector3 { X: q.x, Y: q.y, Z: 0.0 })?;
             l.visual.SetCenterPoint(Vector3 { X: q.w / 2.0, Y: q.h / 2.0, Z: 0.0 })?;
             if self.limit() > 0.0 {
@@ -784,6 +848,11 @@ impl Page {
         }
         let out = cx.motion.popover();
         for (_, l) in old {
+            // A cover that was put down is in the list again at the same place.
+            if let (Drawn::Cover(..), Some((holder, _))) = (&l.sprite.draw, &l.pic) {
+                self.drop_part(holder);
+                continue;
+            }
             let (host, v): (_, Visual) = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
@@ -827,6 +896,11 @@ impl Page {
         } else {
             0.0
         }
+    }
+    /// The pictures of what changes places, and where they are.
+    #[cfg(test)]
+    pub fn tiles(&self) -> HashMap<String, (Visual, Rect)> {
+        self.body.iter().flat_map(|b| &b.tiles).map(|(k, (l, r))| (k.clone(), (l.visual.cast().unwrap(), *r))).collect()
     }
     /// Where a picture lies while nothing is near it.
     pub fn sprite(&self, key: &str) -> Option<Rect> {
