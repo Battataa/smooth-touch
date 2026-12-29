@@ -13,9 +13,10 @@ those who use Smooth: what they will notice, in plain words.
 - The player shows its own volume, and it is there as soon as the panel opens.
 - The pill can show how far the song is with a thin line, and leave out players you choose.
 
-### Liquid Glass
+### Liquid Glass and updates
 
-- *Reset Liquid Glass* puts its sliders and the tint back to the defaults. It is under *Liquid Glass options*, once Liquid Glass is on.
+- "Reset Liquid Glass" puts its sliders and the tint back to the defaults. It is at the end of "Liquid Glass options".
+- The window about a new version shows what has changed, and nothing else.
 
 ### From the original Smooth
 
@@ -38,8 +39,8 @@ With everything new by fursonek and contributors up to 29 December 2026, except 
 ### Different from before
 
 - Your settings are taken over. Three are gone: the fixed width of the pill with lyrics, the shuffle and repeat buttons on the music card
-  (they are still in the pill when you point at it, if there is room), and *Open Start above the logo*, which is now *Where Start opens*.
-- This edition keeps its own stats pill, graphics card panel and animations. So these parts of the original are not in it: *End task* in
+  (they are still in the pill when you point at it, if there is room), and "Open Start above the logo", which is now "Where Start opens".
+- This edition keeps its own stats pill, graphics card panel and animations. So these parts of the original are not in it: "End task" in
   the lists of programs, choosing a drive or a network adapter, and its correction of the processor load before Windows 11 24H2.
 
 ## 0.6.1-light.7

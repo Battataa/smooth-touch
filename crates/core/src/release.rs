@@ -75,9 +75,11 @@ fn one(v: &Value) -> Option<Release> {
     }
     let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
     let digest = text(file, "digest").to_lowercase();
+    let version = Version::parse(&text(v, "tag_name"))?;
+    let body = text(v, "body");
     let r = Release {
-        version: Version::parse(&text(v, "tag_name"))?,
-        notes: notes(&text(v, "body")),
+        version,
+        notes: notes(&changes(&body, version).unwrap_or(body)),
         url: text(file, "browser_download_url"),
         api: text(file, "url"),
         size: file.get("size")?.as_u64()?,
@@ -91,6 +93,16 @@ fn one(v: &Value) -> Option<Release> {
     (ours && whole).then_some(r)
 }
 
+/// What is under "New in" this version, up to the next heading like it. Who made it, how to get it and what was new before is for
+/// the page.
+fn changes(md: &str, version: Version) -> Option<String> {
+    let level = |l: &str| l.len() - l.trim_start_matches('#').len();
+    let mut lines = md.lines().map(str::trim);
+    let title = format!("New in {version}");
+    let own = level(lines.find(|l| level(l) > 0 && l.trim_start_matches('#').trim() == title)?);
+    let part: Vec<&str> = lines.take_while(|l| !(1..=own).contains(&level(l))).collect();
+    part.iter().any(|l| !l.is_empty()).then(|| part.join("\n"))
+}
 /// The Markdown of a release as plain lines.
 fn notes(md: &str) -> Vec<Note> {
     let mut v: Vec<Note> = vec![];
@@ -228,6 +240,23 @@ mod tests {
         assert_eq!((r.version, r.size), (Version(0, 3, 0, 0), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
+    }
+    #[test]
+    fn only_what_is_new_in_it() {
+        let body = "# Smooth 0.3.0\r\nBy many people\r\n\r\n## New in 0.3.0\r\n\r\n### Better\r\n\r\n- One\r\n\r\n## Credits\r\n\r\n- Somebody\r\n\r\n## New in 0.2.0\r\n\r\n- Old\r\n";
+        let r = answer(|v| v["body"] = body.into()).unwrap();
+        assert_eq!(r.notes, [Note::Head("Better".into()), Note::Item("One".into())]);
+        assert_eq!(changes(body, Version(0, 3, 0, 1)), None);
+        assert_eq!(changes("## New in 0.3.0\n\n## Credits", Version(0, 3, 0, 0)), None, "nothing under it");
+    }
+    /// The text of the next release, as the program will show it. Older copies show it from the top, so what is new comes first.
+    #[test]
+    fn the_notes_of_this_version_begin_with_what_is_new() {
+        let md = include_str!("../../../RELEASE_NOTES.md");
+        assert!(md.starts_with(&format!("## New in {}", Version::own())));
+        let n = notes(&changes(md, Version::own()).unwrap());
+        assert!(matches!(n[0], Note::Head(_)) && n.len() < 60);
+        assert!(!format!("{n:?}").contains("https://"), "no credits");
     }
     #[test]
     fn each_processor_gets_its_own_file() {
