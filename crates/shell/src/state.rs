@@ -1165,14 +1165,17 @@ impl State {
             Saving::Never => false,
         }
     }
-    /// The colours for everything.
+    /// The colours for everything. `accent` is for when nobody has chosen one: that is shown just as it is.
     pub fn colour(&mut self, dark: bool, accent: Color) {
         if let Some(c) = self.contrast {
             self.pal = Palette::contrast(c);
             return;
         }
         let look = &self.cfg.look;
-        self.pal = Palette::new(dark, accent, look.tint);
+        self.pal = match Color::parse(&look.accent) {
+            Some(c) => Palette::picked(dark, c, look.tint),
+            None => Palette::new(dark, accent, look.tint),
+        };
         let line = match look.border {
             Border::Normal => return,
             Border::Clear if dark => Color::WHITE.alpha(0.45),
@@ -1656,6 +1659,23 @@ pub mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.apps = apps;
         st
+    }
+    #[test]
+    fn the_chosen_accent_is_the_one_that_shows() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let wall = smooth_core::color::rgb(0x2f7cf6);
+        for (chosen, dark) in [("#e745f2", true), ("#0406ff", true), ("#e745f2", false)] {
+            for border in [Border::Normal, Border::Off, Border::Clear] {
+                (st.cfg.look.accent, st.cfg.look.border) = (chosen.into(), border);
+                st.colour(dark, wall);
+                assert_eq!(st.pal.accent.hex(), chosen);
+            }
+        }
+        for auto in ["", "windows"] {
+            st.cfg.look.accent = auto.into();
+            st.colour(true, wall);
+            assert_eq!(st.pal.accent, wall, "the one of the wallpaper or of Windows");
+        }
     }
     #[test]
     fn movement_and_saving_follow_windows_unless_told_otherwise() {

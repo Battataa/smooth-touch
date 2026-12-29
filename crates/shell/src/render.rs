@@ -1069,6 +1069,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
         st.desktops.insert(1, Bitmap::new(p.w, p.h, p.bgra));
     }
+    // A colour that was asked for counts as chosen. Without one it is that of the wallpaper.
+    st.cfg.look.accent = accent.map(|a| a.hex()).unwrap_or_default();
     st.colour(dark, st.accent);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
