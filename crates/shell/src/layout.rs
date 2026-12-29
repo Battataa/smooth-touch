@@ -115,7 +115,7 @@ pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
 /// Islands that are switched on and find no room on a screen.
 pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
     let there = islands(st, sh, &mut ctx, None);
-    let empty = |i: Island| i == Island::Tray && bar::size(st, sh, ctx, i).0 == 0.0;
+    let empty = |i: Island| matches!(i, Island::Tray | Island::Steam) && bar::size(st, sh, ctx, i).0 == 0.0;
     st.islands_on(ctx.monitor).filter(|i| !empty(*i) && !there.iter().any(|t| t.0 == *i)).collect()
 }
 /// Where a pill of that width goes when it comes out without the others: into the middle, or to its end of the bar.
@@ -224,6 +224,7 @@ mod tests {
         let all = [Island::Disk, Island::Gpu, Island::Memory, Island::Cpu, Island::Network];
         st.cfg.bar.order = [&[Island::Status, Island::Pill, Island::Apps][..], &all].concat();
         let wide = |v: &[(Island, Rect)]| v.iter().map(|p| p.1.w).sum::<f32>();
+        st.cfg.bar.stats_together = false;
         let apart = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.stats_together = true;
         let v = islands(&st, &sh, &mut ctx, None);
@@ -477,7 +478,8 @@ mod tests {
     #[test]
     fn panels_follow_their_island() {
         let sh = shared();
-        let (mut ctx, st) = screen(1920.0, 1080.0);
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.stats_together = false;
         let open = islands(&st, &sh, &mut ctx, Some((Island::Pill, (640.0, 615.0))));
         let rest = islands(&st, &sh, &mut ctx, None);
         let at = |places: &[(Island, Rect)], i| places.iter().find(|p| p.0 == i).unwrap().1;
@@ -506,7 +508,7 @@ mod tests {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.order = vec![Island::Memory, Island::Cpu, Island::Disk, Island::Status, Island::Pill];
-        st.cfg.bar.disk = DiskShows::Activity;
+        (st.cfg.bar.disk, st.cfg.bar.stats_together) = (DiskShows::Activity, false);
         let mut row = |percent: u8| {
             let v = percent as f32 / 100.0;
             st.stats = Stats { cpu: v, mem_used: percent as u64, mem_total: 100, disks: vec![Disk { busy: v, ..Default::default() }], ..Default::default() };
@@ -538,10 +540,10 @@ mod tests {
         let sh = shared();
         let (ctx, mut st) = screen(2560.0, 1440.0);
         st.cfg.bar.toggle_tray_pin("app:chat:1");
-        assert_eq!(no_room(&st, &sh, ctx), [], "an empty group of tray icons does not count");
+        assert_eq!(no_room(&st, &sh, ctx), [], "neither an empty group of tray icons counts, nor Steam where there is none");
         st.cfg.bar.order = Island::ALL.to_vec();
         let lost = no_room(&st, &sh, screen(800.0, 600.0).0);
-        assert!(lost.contains(&Island::Github) && lost.iter().all(|i| !i.fixed() && *i != Island::Tray), "{lost:?}");
+        assert!(lost.contains(&Island::Github) && lost.iter().all(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Steam)), "{lost:?}");
     }
     #[test]
     fn the_bar_keeps_its_distance() {

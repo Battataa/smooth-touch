@@ -314,6 +314,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// These settings began with, or were given, the look of light.6. See `Config::renew`.
+    pub renewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -829,7 +831,7 @@ impl Default for General {
         Self {
             language: crate::i18n::AUTO.into(),
             name: String::new(),
-            size: 100.0,
+            size: 95.0,
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
@@ -839,32 +841,33 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            renewed: true,
         }
     }
 }
 impl Default for Look {
     fn default() -> Self {
         Self {
-            theme: Theme::Auto,
+            theme: Theme::Dark,
             material: Material::Blur,
             glass: Glass::Live,
             tint: 0.62,
             shadow: true,
-            shadow_radius: 34.0,
+            shadow_radius: 64.0,
             shadow_opacity: 1.0,
             blur: 9,
-            glass_refraction: 70.0,
-            glass_depth: 23.0,
-            glass_dispersion: 24.0,
+            glass_refraction: 100.0,
+            glass_depth: 42.0,
+            glass_dispersion: 10.0,
             glass_frost: 0.0,
             glass_light_angle: -180.0,
             glass_light_intensity: 0.0,
             glass_splay: 40.0,
-            glass_border: 9.0,
-            accent: String::new(),
+            glass_border: 6.0,
+            accent: "#413eff".into(),
             logo: String::new(),
             font: String::new(),
-            style: MotionStyle::Springy,
+            style: MotionStyle::Calm,
             speed: MotionSpeed::Normal,
             press: PressStyle::Bubbly,
             marquee: true,
@@ -877,7 +880,7 @@ impl Look {
     pub fn enable_liquid(&mut self) {
         self.material = Material::Glass;
         if self.tint == Look::default().tint {
-            self.tint = 0.66;
+            self.tint = 0.95;
         }
     }
 }
@@ -886,7 +889,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Status, Pill, Apps, Disk, Gpu, Memory, Cpu, Tray, Steam, Ai],
             left: vec![],
             right: vec![],
             locked: false,
@@ -894,16 +897,16 @@ impl Default for Bar {
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
             main_only: vec![],
-            stats_together: false,
+            stats_together: true,
             floating_panels: false,
-            start_at_logo: false,
-            hide: Hide::Never,
+            start_at_logo: true,
+            hide: Hide::Covered,
             maximized_shade: 0.0,
             line: false,
             reserve_space: true,
             distance: 8.0,
             backing: Backing::Off,
-            icon_size: 26.0,
+            icon_size: 21.0,
             magnify: true,
             swell: true,
             middle_click_closes: false,
@@ -912,7 +915,7 @@ impl Default for Bar {
             wallpaper_engine: true,
             peek: false,
             disk: DiskShows::Free,
-            rate: Rate::Bytes,
+            rate: Rate::Bits,
             pins: None,
             hidden_apps: vec![],
             always_show: vec![],
@@ -930,7 +933,7 @@ impl Default for QuickCfg {
 }
 impl Default for Status {
     fn default() -> Self {
-        Self { seconds: false, date: DateShows::Day, two_lines: false, hidden: vec![], battery_percent: Percentage::Always, devices: false, keyboard: Shows::Auto, keyboard_pill: true }
+        Self { seconds: true, date: DateShows::Day, two_lines: false, hidden: vec![], battery_percent: Percentage::Always, devices: false, keyboard: Shows::Auto, keyboard_pill: true }
     }
 }
 impl Default for Home {
@@ -938,16 +941,16 @@ impl Default for Home {
         Self {
             media: true,
             new_songs: false,
-            timer: true,
+            timer: false,
             stash: true,
-            todo: true,
+            todo: false,
             notifications: true,
-            calendar: true,
+            calendar: false,
             in_place: true,
             lyrics: false,
             steady_lyrics: true,
             beside: Beside::Wave,
-            lyrics_width: 210.0,
+            lyrics_width: 145.0,
             in_quick: false,
             prefer_spotify: true,
             focus_minutes: 25,
@@ -969,14 +972,14 @@ impl Default for Alerts {
         Self {
             do_not_disturb: false,
             in_pill: true,
-            island: false,
-            island_size: IslandSize::Auto,
+            island: true,
+            island_size: IslandSize::Normal,
             island_screen: IslandScreen::Main,
             island_speed: IslandSpeed::Smooth,
             sound: false,
             codes: true,
             seconds: 6,
-            agents: Agents::Off,
+            agents: Agents::All,
             shots: true,
             muted: vec![],
         }
@@ -984,7 +987,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
+        Self { step_aside: true, blur_in_fullscreen: true, exes: vec![] }
     }
 }
 impl Default for SteamCfg {
@@ -1002,14 +1005,14 @@ impl Default for Ai {
     fn default() -> Self {
         Self {
             t3: true,
-            chat: true,
+            chat: false,
             claude: true,
             codex: true,
             antigravity: false,
             sources: vec![],
             number: Number::Fullest,
             count: Count::Left,
-            detail: Detail::Rings,
+            detail: Detail::Accounts,
             rings: Ring::Single,
             logos: true,
             names: false,
@@ -1078,6 +1081,11 @@ impl Config {
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
             c.bar.put(Island::ShowDesktop, Some(Zone::Right));
         }
+        // Who comes from a version without these keeps the bar as it was there.
+        if let Some(b) = t.get("bar").filter(|b| b.get("order").is_some()) {
+            c.bar.stats_together &= b.get("stats_together").is_some();
+            c.bar.start_at_logo &= b.get("start_at_logo").is_some();
+        }
         // Before 0.7 the forks kept this with the general settings.
         if t.get("general").and_then(|g| g.get("clock_seconds")).and_then(|v| v.as_bool()) == Some(true) && t.get("status").and_then(|s| s.get("seconds")).is_none() {
             c.status.seconds = true;
@@ -1095,7 +1103,7 @@ impl Config {
             self.general.language = crate::i18n::AUTO.into();
         }
         let size = &mut self.general.size;
-        *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
+        *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 95.0 };
         self.bar.repair();
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
@@ -1103,19 +1111,19 @@ impl Config {
         let mut seen = std::collections::HashSet::from([Island::Pill]);
         self.bar.main_only.retain(|i| seen.insert(*i));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
+        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 64.0 };
         self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.look.blur = self.look.blur.min(24);
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
-        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 70.0);
-        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 23.0);
-        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 24.0);
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 100.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 42.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 10.0);
         self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
         self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -180.0);
         self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 0.0);
         self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 40.0);
-        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 9.0);
-        self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
+        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 6.0);
+        self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 145.0).round();
         self.bar.maximized_shade = clamp(self.bar.maximized_shade, 0.0, 1.0, 0.0);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -1147,6 +1155,59 @@ impl Config {
             t.get_mut(&section)?.as_table_mut()?.extend(keys.try_into::<toml::Table>().ok()?);
         }
         Some(Config::parse(&t.to_string()))
+    }
+    /// The new defaults in place of what was set, but for what is about this person or this computer.
+    fn renewed(self) -> Config {
+        let (g, l, b, a, new) = (self.general, self.look, self.bar, self.ai, Config::default());
+        let mut c = Config {
+            general: General { size: new.general.size, renewed: true, ..g },
+            // How the glass is made is a matter of what the computer can do.
+            look: Look { glass: l.glass, logo: l.logo, font: l.font, ..new.look },
+            bar: Bar {
+                all_screens: b.all_screens,
+                screens: b.screens,
+                apps_on: b.apps_on,
+                main_only: b.main_only,
+                pins: b.pins,
+                hidden_apps: b.hidden_apps,
+                always_show: b.always_show,
+                icons: b.icons,
+                start_pins: b.start_pins,
+                tray_pins: b.tray_pins,
+                ..new.bar
+            },
+            // Lyrics tell a server what is played, so nobody gets them unasked.
+            home: Home { lyrics: self.home.lyrics, ..new.home },
+            weather: self.weather,
+            search: SearchCfg { engine: self.search.engine, ..new.search },
+            alerts: Alerts { do_not_disturb: self.alerts.do_not_disturb, muted: self.alerts.muted, ..new.alerts },
+            games: Games { exes: self.games.exes, ..new.games },
+            steam: SteamCfg { order: self.steam.order, hidden: self.steam.hidden, ..new.steam },
+            feeds: self.feeds,
+            ai: Ai { t3: a.t3, claude: a.claude, codex: a.codex, antigravity: a.antigravity, sources: a.sources, accounts: a.accounts, ..new.ai },
+            widgets: self.widgets,
+            ..new
+        };
+        if l.material == Material::Glass {
+            c.look.enable_liquid();
+        } else {
+            c.look.material = l.material;
+        }
+        c.repair();
+        c
+    }
+    /// light.6 gives everybody its look, once. What there was stays beside it as a file, which can be loaded in the settings.
+    pub fn renew(path: &Path) {
+        let copy = path.with_file_name("config-before-light-6.toml");
+        let Some(text) = crate::store::read(path).filter(|_| !copy.exists()) else { return };
+        let Ok(t) = text.parse::<toml::Table>() else { return };
+        if t.get("general").is_some_and(|g| g.get("renewed").is_some()) {
+            return;
+        }
+        // Without a copy nothing is changed.
+        if std::fs::copy(path, &copy).is_ok() {
+            let _ = Config::parse(&text).renewed().save(path);
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -1272,10 +1333,9 @@ mod tests {
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
-    fn steam_is_off_until_asked_for() {
+    fn the_settings_of_steam_are_kept() {
         let mut c = Config::default();
-        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
-        c.bar.order.push(Island::Steam);
+        assert!(c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
         c.steam = SteamCfg { favourites_only: true, only_downloads: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
@@ -1316,7 +1376,7 @@ mod tests {
     #[test]
     fn a_ready_made_layout_moves_what_is_there() {
         use Island::*;
-        let mut b = Bar::default();
+        let mut b = Bar { order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai], ..Default::default() };
         assert_eq!(b.layout(), Some(Layout::Middle));
         b.put(Github, Some(Zone::Middle));
         b.toggle_tray_pin("app:chat:1");
@@ -1331,7 +1391,7 @@ mod tests {
         b.put(Status, Some(Zone::Right));
         assert_eq!(b.layout(), None);
         b.reset_layout();
-        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Disk, Memory, Cpu, Tray, Status, Pill, Apps, Ai][..], &[][..]));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &Bar::default().order[..], &[][..]));
     }
     #[test]
     fn a_bar_on_some_screens() {
@@ -1371,8 +1431,7 @@ mod tests {
     }
     #[test]
     fn a_size_with_a_name_is_understood() {
-        for (raw, is) in
-            [("'small'", 88.0), ("'normal'", 100.0), ("'large'", 114.0), ("'larger'", 130.0), ("'huge'", 100.0), ("85", 85.0), ("92.4", 92.0), ("7", 70.0), ("900", 150.0), ("true", 100.0)]
+        for (raw, is) in [("'small'", 88.0), ("'normal'", 100.0), ("'large'", 114.0), ("'larger'", 130.0), ("'huge'", 100.0), ("85", 85.0), ("92.4", 92.0), ("7", 70.0), ("900", 150.0), ("true", 95.0)]
         {
             assert_eq!(Config::parse(&format!("[general]\nsize = {raw}")).general.size, is, "size = {raw}");
         }
@@ -1387,7 +1446,7 @@ mod tests {
     #[test]
     fn the_tray_starts_next_to_the_clock() {
         use Island::*;
-        let mut b = Config::parse("[bar]\nright = ['cpu', 'status', 'show-desktop']").bar;
+        let mut b = Config::parse("[bar]\norder = ['pill', 'apps']\nright = ['cpu', 'status', 'show-desktop']").bar;
         b.toggle_tray_pin("app:chat:1");
         assert_eq!(b.right, [Cpu, Tray, Status, ShowDesktop]);
         b.put(Tray, Some(Zone::Left));
@@ -1418,7 +1477,7 @@ mod tests {
         let mut l = Look::default();
         assert_eq!((l.material, l.tint), (Material::Blur, 0.62));
         l.enable_liquid();
-        assert_eq!((l.material, l.tint), (Material::Glass, 0.66));
+        assert_eq!((l.material, l.tint), (Material::Glass, 0.95));
         let mut l = Look { tint: 0.4, ..Default::default() };
         l.enable_liquid();
         assert_eq!(l.tint, 0.4);
@@ -1450,6 +1509,34 @@ mod tests {
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
     }
     #[test]
+    fn everybody_gets_the_new_look_once() {
+        let dir = std::env::temp_dir().join(format!("smooth-renew-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p, copy) = (dir.join("config.toml"), dir.join("config-before-light-6.toml"));
+        Config::renew(&p);
+        assert!(!p.exists() && !copy.exists(), "who is new has nothing to keep");
+        let old = "[general]\nname = 'Ola'\nsize = 120\nwelcomed = true\nwin_key = false\n[look]\nmaterial = 'glass'\nglass_depth = 9.0\n[bar]\nedge = 'top'\npins = ['a']\n[weather.town]\nname = 'Rome'\nregion = ''\nlat = 1.0\nlon = 2.0\n[steam]\norder = ['620']\n[feeds]\nclipboard = false\n[ai.accounts]\nclaude = 'hidden'\n";
+        std::fs::write(&p, old).unwrap();
+        Config::renew(&p);
+        let (c, new) = (Config::load(&p), Config::default());
+        assert_eq!((c.general.size, c.look.glass_depth, c.bar.edge, &c.bar.order), (new.general.size, new.look.glass_depth, new.bar.edge, &new.bar.order));
+        assert_eq!((c.look.material, c.look.tint), (Material::Glass, 0.95));
+        assert!(!c.home.lyrics && c.general.name == "Ola" && c.general.welcomed && !c.general.win_key && !c.feeds.clipboard);
+        assert_eq!((c.bar.pins.clone().unwrap(), c.weather.town.clone().unwrap().name, c.steam.order.clone(), c.ai.accounts.len()), (vec!["a".to_string()], "Rome".into(), vec!["620".to_string()], 1));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), old);
+        // What is changed from now on stays, and so does the old file put back by hand.
+        for text in ["[general]\nsize = 110\nrenewed = true\n", old] {
+            std::fs::write(&p, text).unwrap();
+            Config::renew(&p);
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        }
+        std::fs::remove_file(&copy).unwrap();
+        new.save(&p).unwrap();
+        Config::renew(&p);
+        assert!(!copy.exists() && Config::load(&p) == new, "nor is a new one touched");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn a_broken_file_is_kept() {
         let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
@@ -1468,8 +1555,8 @@ mod tests {
     #[test]
     fn notification_island_config_round_trip() {
         let mut c = Config::default();
-        assert!(!c.alerts.island);
-        assert_eq!(c.alerts.island_size, IslandSize::Auto);
+        assert!(c.alerts.island);
+        assert_eq!(c.alerts.island_size, IslandSize::Normal);
         assert_eq!(c.alerts.island_screen, IslandScreen::Main);
         assert_eq!(c.alerts.island_speed, IslandSpeed::Smooth);
         c.alerts.island = true;

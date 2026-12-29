@@ -563,8 +563,15 @@ pub fn day(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{screen, Easel};
     use smooth_platform::notify::Note;
+
+    /// With everything the panel can show.
+    fn state() -> State {
+        let mut st = crate::ui::tests::state();
+        (st.cfg.home.timer, st.cfg.home.todo, st.cfg.home.calendar, st.cfg.home.lyrics) = (true, true, true, false);
+        st
+    }
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n).map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None, words: None, source: None, tray: None }).collect()

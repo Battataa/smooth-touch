@@ -2000,7 +2000,6 @@ mod tests {
         let _ = win::register();
         let mut st = crate::ui::tests::state();
         st.steam.exe = "steam.exe".into();
-        st.cfg.bar.order.push(Island::Steam);
         for i in 0..24 {
             let b = smooth_compose::Bitmap::new(600, 900, vec![200; 600 * 900 * 4]);
             st.icons.borrow_mut().insert(format!("{}{i}", crate::icons::COVER), Some(b));
@@ -2049,6 +2048,7 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         let row = [Island::Gpu, Island::Memory, Island::Cpu];
         st.cfg.bar.order = vec![Island::Gpu, Island::Pill, Island::Memory, Island::Cpu, Island::Ai];
+        st.cfg.bar.stats_together = false;
         let from = |st: &State, i| grows_from(st, &Panel { what: What::Widget(i), monitor: 0, from: Rect::default(), at: None });
         assert_eq!(row.map(|i| from(&st, i)), row.map(Some), "each has its own");
         st.cfg.bar.stats_together = true;

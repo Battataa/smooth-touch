@@ -211,6 +211,8 @@ impl List<'_, '_, '_> {
         self.warn = self.lost.get_or_insert_with(|| crate::layout::no_room(ui.st, ui.p.shared(), ui.ctx)).contains(&i);
         if self.warn {
             tr("Not enough room on this screen")
+        } else if i == Island::Steam && self.ui.st.steam.exe.is_empty() {
+            tr("Steam is not on this computer")
         } else {
             ""
         }

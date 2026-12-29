@@ -590,7 +590,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Steam if st.cfg.steam.only_downloads && st.download.is_none() => return,
+        // It is there from the start, but not everybody has Steam.
+        Island::Steam if st.steam.exe.is_empty() || st.cfg.steam.only_downloads && st.download.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(EDGE);

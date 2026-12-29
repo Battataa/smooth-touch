@@ -1294,13 +1294,16 @@ mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let display = |monitor, key: &str| Display { monitor, key: key.into(), name: key.into() };
         st.displays = vec![display(1, "desk"), display(2, "tv")];
+        st.cfg.bar.hide = Hide::Never;
+        st.cfg.bar.order = vec![Island::Disk, Island::Memory, Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.stats_together = false;
         st.cfg.bar.on_screen("tv", |s| (s.hide, s.without) = (Some(Hide::Always), vec![Island::Status]));
         st.only = Some("tv".into());
         assert_eq!((st.hide_on(1), st.hide_on(2), st.only().map(|d| d.monitor)), (Hide::Never, Hide::Always, Some(2)));
-        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (7, 6));
+        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (5, 4));
         // Alone, a screen without a clock would be the only one there is.
         st.displays.remove(0);
-        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 7, None));
+        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 5, None));
     }
     #[test]
     fn the_calendar_turns_by_what_it_shows() {
@@ -1389,6 +1392,7 @@ mod tests {
     fn only_the_main_screen_shows_notifications() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         (st.main, st.monitor) = (1, 2);
+        st.cfg.alerts.island = false;
         let until = Instant::now() + Duration::from_secs(60);
         st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
         assert_eq!((st.pill(1), st.pill(2)), (Pill::Code, Pill::Idle));
