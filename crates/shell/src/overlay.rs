@@ -2033,6 +2033,14 @@ mod tests {
             assert!(picture == now, "{k} was painted again");
             assert_eq!(r != to, k.is_empty() || (1..5).any(|i| i.to_string() == *k), "{k}");
         }
+        // Down a row the others wrap, with the same pictures.
+        let was = tiles(&mut o);
+        smooth_core::layout::move_item(&mut st.cfg.steam.order, 4, 12);
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+        let wrapped = tiles(&mut o);
+        assert!(was.iter().all(|(k, v)| wrapped[k].0 == v.0) && was.iter().any(|(k, v)| !k.is_empty() && wrapped[k].1.y != v.1.y));
+        smooth_core::layout::move_item(&mut st.cfg.steam.order, 12, 4);
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
         // Another one is taken before the first has landed.
         st.lifted = Some(("5".into(), 200.0, 200.0));
         o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();

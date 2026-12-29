@@ -227,8 +227,15 @@ impl Body {
             let q = px(*r, k);
             let (l, moves) = match old.remove(key) {
                 Some((l, was)) => {
-                    if was != *r {
-                        glide(&l.visual, q.x, q.y, cx.motion.follow())?;
+                    // Within a row it glides. Between rows it would fly across all the others, so it comes up at its new place,
+                    // and the gap, which has no name, always does.
+                    if was.y == r.y && !key.is_empty() {
+                        if was != *r {
+                            glide(&l.visual, q.x, q.y, cx.motion.follow())?;
+                        }
+                    } else if was != *r {
+                        glide(&l.visual, q.x, q.y, None)?;
+                        fade(&l.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
                     (l, was != *r)
                 }
@@ -812,9 +819,10 @@ impl Page {
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
+                    let cover = matches!(s.draw, Drawn::Cover(..));
                     if fresh || changed || l.stale() {
                         // Twice the pixels where the picture may grow.
-                        let more = if s.magnify { 2.0 } else { 1.0 };
+                        let more = if s.magnify || cover { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
                             draw_sprite(p, &cx.st.pal, &s.draw, a)
@@ -825,8 +833,16 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if s.draw == Drawn::Mark || cover { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
+                    }
+                    // It was as large under the pointer already, and stays so until it is let go.
+                    if cover && !cx.motion.reduced {
+                        if fresh {
+                            scale(&l.visual, Some(RISE), RISE, cx.motion.follow(), Duration::ZERO)?;
+                        } else if self.held.is_none() {
+                            scale(&l.visual, None, 1.0, cx.motion.follow(), Duration::ZERO)?;
+                        }
                     }
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
@@ -837,7 +853,7 @@ impl Page {
                     if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
-                    if fresh && !first {
+                    if fresh && !first && !cover {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }

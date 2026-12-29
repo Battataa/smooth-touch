@@ -121,6 +121,8 @@ pub enum Tick {
     Settled,
     /// A cover that was put down is at its place.
     Landed,
+    /// A cover is still held over the same place.
+    Aim,
     Display,
     Trim,
     /// The wheel has stopped on the bar of a song.
@@ -308,6 +310,8 @@ pub struct App {
     pub game_grip: (f32, f32),
     /// How fast the list goes on under it, and its last step.
     pub game_pull: f32,
+    /// The place further away that it is held over, and since when.
+    pub game_aim: Option<(usize, Instant)>,
     pub pull_frame: (u64, Instant),
     passing: Option<Passing>,
     // The world outside.
@@ -501,6 +505,7 @@ impl App {
             pill_frame: (0, Instant::now()),
             game_grip: (0.0, 0.0),
             game_pull: 0.0,
+            game_aim: None,
             pull_frame: (0, Instant::now()),
             covered: vec![],
             reached: vec![],
@@ -1181,6 +1186,7 @@ impl App {
                 self.reserve();
                 self.look_around();
             }
+            Tick::Aim => self.aim_game(),
             Tick::Landed => {
                 if !matches!(self.grab, crate::input::Grab::Game(..)) {
                     self.st.lifted = None;

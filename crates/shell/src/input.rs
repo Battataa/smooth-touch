@@ -76,6 +76,8 @@ fn reach(st: &State, monitor: isize, slot: Slot, act: &Act) -> Option<Reach> {
 
 /// Pointer travel that turns a click into a drag.
 const APP_DRAG: f32 = 5.0;
+/// How long a cover is held over a place further away before the others make room, in ms.
+const GAME_REST: u64 = 90;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
@@ -641,6 +643,10 @@ impl App {
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let monitor = self.screens[n].m.id;
+        // Let go before the others made room: it still goes where it was held.
+        if self.game_aim.is_some() {
+            self.aim_game();
+        }
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
@@ -914,13 +920,35 @@ impl App {
         let all = s.page.order().into_iter().filter_map(|p| Some((s.page.spot(p)?.drag.clone()?, s.page.place(p)?.center_point())));
         let (ids, centres): (Vec<String>, Vec<_>) = all.unzip();
         let Some(from) = ids.iter().position(|i| *i == id) else { return };
-        if let Some(to) = drop_place(&centres, px, py).filter(|to| *to != from) {
+        let to = drop_place(&centres, px, py).filter(|to| *to != from);
+        // Next door they make room at once. Further away they all have to move, so not for a pointer that only passes by.
+        let far = to.filter(|to| to.abs_diff(from) > 1);
+        if self.game_aim.map(|a| a.0) != far {
+            self.game_aim = far.map(|to| (to, Instant::now()));
+            self.cancel(Tick::Aim);
+            if far.is_some() {
+                self.after(Tick::Aim, GAME_REST);
+            }
+        }
+        let rests = self.game_aim.is_none_or(|a| a.1.elapsed() >= Duration::from_millis(GAME_REST));
+        if let Some(to) = to.filter(|_| rests) {
+            self.game_aim = None;
             // Only the covers have to know. Everything that follows from other settings would take longer than a frame.
             rearrange(&mut self.st.cfg.steam.order, &ids, from, to);
             self.unsaved.config = true;
             self.after(Tick::Save, 400);
             self.dirty |= topic::STEAM;
         }
+    }
+    /// The pointer has stayed with a place for a cover, or it is let go there.
+    pub fn aim_game(&mut self) {
+        let Grab::Game(_, win, _) = &self.grab else { return };
+        let Some(n) = self.index(*win) else { return };
+        if let Some(a) = &mut self.game_aim {
+            a.1 = Instant::now().checked_sub(Duration::from_millis(GAME_REST)).unwrap_or(a.1);
+        }
+        let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
+        self.drag_game(n, x, y);
     }
     /// The list goes on under a cover that is held at its edge, a little with each frame of the monitor.
     pub fn pull_list(&mut self) {
@@ -940,20 +968,24 @@ impl App {
     }
     fn drop_game(&mut self, win: isize, slot: Slot) {
         self.game_pull = 0.0;
+        self.game_aim = None;
+        self.cancel(Tick::Aim);
         self.dirty |= topic::STEAM;
         // It glides to its place, and is part of the list again when it is there.
         let id = self.st.lifted.as_ref().map(|l| l.0.clone());
-        let place = self.index(win).and_then(|n| {
+        // The page may not know the last change yet, but its places stay the same.
+        let at = crate::views::steam::games(&self.st).iter().position(|g| Some(&g.id) == id.as_ref());
+        let place = self.index(win).zip(at).and_then(|(n, at)| {
             self.screens[n].with(&self.st, self.motion, slot, |_, s| {
                 s.page.held = None;
-                let p = s.page.order().into_iter().find(|p| s.page.spot(*p).is_some_and(|x| x.drag.is_some() && x.drag == id))?;
+                let p = s.page.order().into_iter().filter(|p| s.page.spot(*p).is_some_and(|x| x.drag.is_some())).nth(at)?;
                 Some(s.page.place(p)?.center_point())
             })?
         });
         match (&mut self.st.lifted, place) {
             (Some(l), Some((x, y))) if !self.motion.reduced => {
                 (l.1, l.2) = (x, y);
-                self.later(Tick::Landed, 300);
+                self.later(Tick::Landed, 420);
             }
             (l, _) => *l = None,
         }

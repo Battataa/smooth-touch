@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### Better
+
+- Moving games in the Steam panel is calmer: the others make room where you stop, not for every game you pass, and none flies across
+  the panel to another row.
+
 ## 0.6.1-light.6
 
 ### Read this first
