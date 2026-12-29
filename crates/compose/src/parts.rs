@@ -20,6 +20,24 @@ fn v3(x: f32, y: f32) -> Vector3 {
     Vector3 { X: x, Y: y, Z: 0.0 }
 }
 
+/// Move a visual to a place from wherever it is, always in the same time. A spring would go on with the speed it was led
+/// with by hand, and shoot past.
+pub fn settle(v: &impl Interface, x: f32, y: f32, time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    for (name, to) in [(h!("Offset.X"), x), (h!("Offset.Y"), y)] {
+        if time.is_zero() {
+            put(&v, name, to)?;
+            continue;
+        }
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(v2(0.25, 0.1), v2(0.2, 1.0))?)?;
+        a.SetDuration(span(time))?;
+        v.StartAnimation(name, &a)?;
+    }
+    Ok(())
+}
+
 /// Move a visual to a place, on a spring or at once.
 pub fn glide(v: &impl Interface, x: f32, y: f32, on: Option<Spring>) -> Result<()> {
     let v: Visual = v.cast()?;

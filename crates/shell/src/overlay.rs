@@ -2020,7 +2020,7 @@ mod tests {
         let before = tiles(&mut o);
         assert!(before.len() >= 14 && !before.contains_key("0"), "{}", before.len());
         // Where it would go is only shown.
-        st.lifted_to = Some(9);
+        st.lifted_to = Some((9, 9, true));
         o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
         assert!(tiles(&mut o) == before, "the others stay where they are");
         st.lifted_to = None;

@@ -12,7 +12,7 @@ use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, General, Home, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_at, drop_index, drop_place, move_item, rearrange, Item};
+use smooth_core::layout::{drop_at, drop_gap, drop_index, move_item, rearrange, Item};
 use smooth_core::{rect, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -185,11 +185,13 @@ impl App {
                         let (slot, place, px, py) = (*slot, *place, *px, *py);
                         // It stays under the pointer the way it was taken.
                         let middle = self.screens[n].spot(slot, place).map_or((px, py), |s| s.1.center_point());
-                        self.game_grip = (px - middle.0, py - middle.1);
+                        let small = if self.motion.reduced { 1.0 } else { crate::surface::CARRIED };
+                        self.game_grip = ((px - middle.0) * small, (py - middle.1) * small);
                         self.hide_tip();
                         self.feel(n, slot, place, None);
                         // The highlight would stay behind.
                         self.point(n, None);
+                        let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.clear());
                         self.grab = Grab::Game(id, h, slot);
                         self.drag_game(n, x, y);
                     }
@@ -914,7 +916,7 @@ impl App {
         let all = s.page.order().into_iter().filter_map(|p| Some((s.page.spot(p)?.drag.clone()?, s.page.place(p)?.center_point())));
         let (ids, centres): (Vec<String>, Vec<_>) = all.unzip();
         let Some(from) = ids.iter().position(|i| *i == id) else { return };
-        let to = drop_place(&centres, px, py).filter(|to| *to != from);
+        let to = drop_gap(&centres, from, px, py);
         // The others stay where they are until it is let go. A line shows where it would go.
         if self.st.lifted_to != to {
             self.st.lifted_to = to;
@@ -943,7 +945,7 @@ impl App {
         // It glides to its place, and is part of the list again when it is there.
         let id = self.st.lifted.as_ref().map(|l| l.0.clone());
         // Now the others make room, once.
-        if let Some(to) = self.st.lifted_to.take() {
+        if let Some((to, ..)) = self.st.lifted_to.take() {
             let ids: Vec<String> = crate::views::steam::games(&self.st).iter().map(|g| g.id.clone()).collect();
             if let Some(from) = ids.iter().position(|i| Some(i) == id.as_ref()) {
                 // Only the covers have to know. Everything that follows from other settings would take longer than a frame.
@@ -964,7 +966,7 @@ impl App {
         match (&mut self.st.lifted, place) {
             (Some(l), Some((x, y))) if !self.motion.reduced => {
                 (l.1, l.2) = (x, y);
-                self.later(Tick::Landed, 420);
+                self.later(Tick::Landed, self.motion.landing().as_millis() as u64 + 60);
             }
             (l, _) => *l = None,
         }

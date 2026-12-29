@@ -116,6 +116,18 @@ pub fn drop_place(centres: &[(f32, f32)], x: f32, y: f32) -> Option<usize> {
     (0..centres.len()).min_by(|a, b| far(a).0.total_cmp(&far(b).0).then(far(a).1.total_cmp(&far(b).1)))
 }
 
+/// The gap that something held at a point would go into, in the nearest row: which place it then has, and beside which one
+/// the gap is, after it or before. `None` for the gaps on either side of where it is already.
+pub fn drop_gap(centres: &[(f32, f32)], from: usize, x: f32, y: f32) -> Option<(usize, usize, bool)> {
+    let row = centres[drop_place(centres, x, y)?].1;
+    let mut cells = (0..centres.len()).filter(|i| centres[*i].1 == row);
+    let first = cells.clone().next()?;
+    let (beside, after) = cells.rfind(|i| centres[*i].0 < x).map_or((first, false), |i| (i, true));
+    let gap = beside + after as usize;
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some((to, beside, after))
+}
+
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
@@ -178,6 +190,21 @@ pub fn show_height(now: i32, rest: Option<i32>, full: i32, still: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_is_held_goes_into_the_nearest_gap() {
+        let at: Vec<_> = (0..8).map(|i| ((i % 5) as f32 * 144.0, (i / 5) as f32 * 210.0)).collect();
+        // Between the third and the fourth, however a little to either side.
+        for x in [300.0, 360.0, 420.0] {
+            assert_eq!(drop_gap(&at, 1, x, 20.0), Some((2, 2, true)));
+            assert_eq!(drop_gap(&at, 6, x, 20.0), Some((3, 2, true)));
+        }
+        // Beside its own place nothing would change.
+        assert_eq!([100.0, 144.0, 200.0].map(|x| drop_gap(&at, 1, x, 0.0)), [None; 3]);
+        assert_eq!((drop_gap(&at, 1, -30.0, 0.0), drop_gap(&at, 1, -30.0, 190.0)), (Some((0, 0, false)), Some((4, 5, false))));
+        // At the end of a row and of the list.
+        assert_eq!((drop_gap(&at, 7, 700.0, 0.0), drop_gap(&at, 1, 700.0, 210.0)), (Some((5, 4, true)), Some((7, 7, true))));
+        assert_eq!(drop_gap(&[], 0, 1.0, 1.0), None);
+    }
     #[test]
     fn the_drawing_window_is_no_larger_than_the_bar_at_rest() {
         assert_eq!(show_height(1080, Some(94), 1080, true), 94);

@@ -464,6 +464,10 @@ impl Motion {
             self.time(560.0)
         }
     }
+    /// What was carried by hand goes to its place, and the others make room for it.
+    pub fn landing(&self) -> Duration {
+        self.time(240.0)
+    }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)

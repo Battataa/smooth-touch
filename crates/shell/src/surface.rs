@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, sunk, Ctx, Drawn, Out, Role, Spot, Sprite, Ui};
 use crate::views::{self, topic, Still};
 use smooth_compose::glass::{fade, go, scale, zoom, Slide};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, settle, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -49,6 +49,8 @@ fn tile(k: f32) -> f32 {
 const GRIP: f32 = 8.0;
 /// How much a large picture in a list grows under the pointer, and how much it gives way when it is pressed.
 const RISE: f32 = 1.06;
+/// How large a cover is while it is carried, so that it does not hide where it goes.
+pub const CARRIED: f32 = 0.75;
 const GIVE: f32 = 1.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
@@ -231,7 +233,7 @@ impl Body {
                     // and the gap, which has no name, always does.
                     if was.y == r.y && !key.is_empty() {
                         if was != *r {
-                            glide(&l.visual, q.x, q.y, cx.motion.follow())?;
+                            settle(&l.visual, q.x, q.y, cx.motion.landing())?;
                         }
                     } else if was != *r {
                         glide(&l.visual, q.x, q.y, None)?;
@@ -839,7 +841,7 @@ impl Page {
                     // It was as large under the pointer already, and stays so until it is let go.
                     if cover && !cx.motion.reduced {
                         if fresh {
-                            scale(&l.visual, Some(RISE), RISE, cx.motion.follow(), Duration::ZERO)?;
+                            scale(&l.visual, Some(RISE), CARRIED, cx.motion.follow(), Duration::ZERO)?;
                         } else if self.held.is_none() {
                             scale(&l.visual, None, 1.0, cx.motion.follow(), Duration::ZERO)?;
                         }
@@ -850,7 +852,11 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, views::bar::growth(cx.st, k))?;
                         }
                     }
-                    if self.held.as_deref() != Some(&s.key) {
+                    if cover && !fresh {
+                        if self.held.as_deref() != Some(&s.key) {
+                            settle(holder, r.x, r.y, cx.motion.landing())?;
+                        }
+                    } else if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
                     if fresh && !first && !cover {
@@ -1062,6 +1068,12 @@ impl Page {
             find(&b.out).map(|(r, s)| (r.offset(b.area.x, b.area.y - b.scroll), s))
         })
     }
+    /// What is on its way out goes at once.
+    pub fn clear(&mut self) {
+        for (host, v, _) in self.gone.drain(..) {
+            let _ = host.Children().and_then(|c| c.Remove(&v));
+        }
+    }
     /// The caret on the page, for input methods.
     pub fn caret(&self) -> Option<Rect> {
         self.out.caret.or_else(|| {
@@ -1071,6 +1083,8 @@ impl Page {
     }
 
     pub fn hover(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
+        // Until a cover has landed there is only a picture of the list.
+        let p = p.filter(|_| cx.st.lifted.is_none());
         // What stays has a highlight of its own, which stays too.
         let inner = p.and_then(|p| self.in_still(p));
         for (n, s) in self.still.iter_mut().enumerate() {

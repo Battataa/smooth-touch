@@ -1184,6 +1184,8 @@ impl App {
             Tick::Landed => {
                 if !matches!(self.grab, crate::input::Grab::Game(..)) {
                     self.st.lifted = None;
+                    // The next move of the pointer lights up what is under it again.
+                    self.hover = None;
                     self.dirty |= topic::STEAM;
                 }
             }
