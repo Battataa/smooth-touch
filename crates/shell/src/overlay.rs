@@ -147,6 +147,22 @@ pub fn panel_owner(w: &What) -> Option<Island> {
         _ => layout::widget_owner(w),
     }
 }
+/// The island a panel beside an upright bar comes out of and goes back into: the one its button is on, or if it was opened
+/// with a key, the one it belongs to. `along`: where the button is.
+fn comes_out_of(st: &State, monitor: isize, w: &What, along: f32, places: &[(Island, Rect)]) -> Option<Island> {
+    let own = match w {
+        What::Start if centred(st, w) => return None,
+        What::Start | What::Widget(Island::Apps) => Island::Apps,
+        // Several that measure share one island.
+        _ => st.host(panel_owner(w)?, monitor),
+    };
+    let there = |i: Island| places.iter().any(|p| p.0 == i);
+    let on = places.iter().find(|(_, r)| {
+        let s = st.cfg.bar.edge.turn((r.x, r.y)).0;
+        along > s && along < s + st.cfg.bar.edge.turn((r.w, r.h)).0
+    });
+    on.map(|p| p.0).or(Some(own).filter(|i| there(*i)))
+}
 /// The places of the islands while that is open. The pill of an upright bar says less where it would lie down on it.
 pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     if st.no_place.get() == Some(ctx.monitor) {
@@ -911,13 +927,14 @@ impl Overlay {
         let grow = edge.anchor();
         let foot = |r: Rect| (r.x + r.w * grow.0, r.y + r.h * grow.1);
         // Beside an upright bar a panel comes out of its island and goes back into it.
-        let (side, scale) = (self.side, self.scale);
-        let source = |w: &What, bar: &[(Island, Surface)]| {
-            let i = panel_owner(w).filter(|i| edge.upright() && *w != What::Start && side.shows(*i))?;
+        let (side, scale, monitor) = (self.side, self.scale, self.ctx.monitor);
+        let source = |w: &What, along: f32, bar: &[(Island, Surface)]| {
+            let there: Vec<_> = bar.iter().filter(|b| edge.upright() && side.shows(b.0)).map(|b| (b.0, b.1.rect)).collect();
+            let i = comes_out_of(st, monitor, w, along, &there)?;
             let r = bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)?;
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
-        let source_was = panel.as_ref().and_then(|p| source(&p.what, &self.bar));
+        let source_was = panel.as_ref().and_then(|p| source(&p.what, edge.turn(p.from.center_point()).0, &self.bar));
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
@@ -1168,7 +1185,7 @@ impl Overlay {
                     let s = slot.take().unwrap();
                     note(match s.what {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
-                        _ => match source(&s.what, &self.bar) {
+                        _ => match source(&s.what, s.owner, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
@@ -2182,6 +2199,31 @@ fn shaded(st: &State, w: &What, h: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_panel_comes_out_of_an_island_of_an_upright_bar() {
+        use smooth_core::config::Island as I;
+        let mut st = crate::ui::tests::state();
+        st.cfg.bar.edge = Edge::Left;
+        st.cfg.bar.stats_together = true;
+        for i in [I::Disk, I::Memory, I::Gpu] {
+            st.cfg.bar.put(i, Some(smooth_core::config::Zone::Left));
+        }
+        let stats = st.stats_on(0);
+        assert!(stats.len() > 1);
+        let place = |y: f32, h: f32| rect(6.0, y, 40.0, h);
+        let all = [(I::Status, place(10.0, 200.0)), (stats[0], place(220.0, 200.0)), (I::Apps, place(430.0, 300.0)), (I::Pill, place(800.0, 60.0))];
+        let from = |w: What, along: f32| comes_out_of(&st, 0, &w, along, &all);
+        // All that share an island, not only the first of them, with the pointer or with a key.
+        for i in &stats {
+            assert_eq!(from(What::Widget(*i), 350.0), Some(stats[0]), "{i:?}");
+            assert_eq!(from(What::Widget(*i), 0.0), Some(stats[0]), "{i:?}");
+        }
+        assert_eq!(from(What::Start, 440.0), Some(I::Apps));
+        assert_eq!(from(What::Weather, 0.0), Some(I::Status));
+        // The brief opens from the clock as well as from the pill.
+        assert_eq!((from(What::Home, 180.0), from(What::Home, 0.0)), (Some(I::Status), Some(I::Pill)));
+        assert_eq!(from(What::Settings(crate::state::Page::Look), 100.0), None);
+    }
     #[test]
     fn a_panel_comes_from_the_side_its_button_is_on() {
         use smooth_core::config::Island;
