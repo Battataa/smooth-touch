@@ -364,6 +364,8 @@ pub struct App {
     songs: HashMap<String, Option<Vec<Song>>>,
     /// The song to ask for next.
     wish: String,
+    /// How often in a row nobody answered about the words.
+    unheard: u32,
     /// Whether somebody can see the words.
     sings: bool,
     used: (String, i64),
@@ -570,6 +572,7 @@ impl App {
             mixing: false,
             songs: HashMap::new(),
             wish: String::new(),
+            unheard: 0,
             sings: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
@@ -1751,13 +1754,15 @@ impl App {
             }
             Msg::Songs(key, found) => {
                 if found.is_some() {
+                    self.unheard = 0;
                     self.songs.insert(key, found);
                 } else {
                     self.songs.remove(&key);
                     if self.st.music().is_some_and(|t| song_key(t) == key) {
                         // Not at once, or a server in trouble would hear from us all the time.
                         self.wish = key;
-                        self.later(Tick::Lyrics, 60_000);
+                        self.later(Tick::Lyrics, lyrics::patience(self.unheard));
+                        self.unheard += 1;
                     }
                 }
                 self.lyrics();
@@ -2617,7 +2622,11 @@ impl App {
         let song = self.st.music().filter(|t| self.st.cfg.pill.lyrics && t.duration > 0.0);
         let found = song.and_then(|t| Some((self.songs.get(&song_key(t))?, t.duration)));
         let lines = found.and_then(|(all, length)| Some(lyrics::pick(all.as_ref()?, length).map_or_else(|| [].into(), |s| s.lines.clone())));
-        let wish = song.filter(|t| found.is_none() && t.playing && !self.run.hands_off).map(song_key).unwrap_or_default();
+        // A player may tell the title first and the right length later, after something short was spoken for one. So this is
+        // not kept: with the next news of the song it is looked at again.
+        let asked = song.is_some_and(|t| lyrics::address(&t.title, &t.artist, t.duration).is_some());
+        let lines = if song.is_some() && found.is_none() && !asked { Some([].into()) } else { lines };
+        let wish = song.filter(|t| found.is_none() && asked && t.playing && !self.run.hands_off).map(song_key).unwrap_or_default();
         if wish != self.wish {
             self.cancel(Tick::Lyrics);
             if !wish.is_empty() {
@@ -2634,14 +2643,12 @@ impl App {
     fn ask_lyrics(&mut self) {
         let key = std::mem::take(&mut self.wish);
         let Some(t) = self.st.music().filter(|t| song_key(t) == key) else { return };
-        let url = lyrics::address(&t.title, &t.artist, t.duration);
+        let Some(url) = lyrics::address(&t.title, &t.artist, t.duration) else { return };
         if self.songs.len() > 200 {
             self.songs.clear();
         }
-        self.songs.insert(key.clone(), if url.is_some() { None } else { Some(vec![]) });
-        if let Some(url) = url {
-            jobs::songs(&self.link, key, url);
-        }
+        self.songs.insert(key.clone(), None);
+        jobs::songs(&self.link, key, url);
         self.lyrics();
     }
     /// Whether a panel with the music card is open.

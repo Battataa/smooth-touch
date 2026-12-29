@@ -83,6 +83,11 @@ pub fn address(title: &str, artist: &str, duration: f64) -> Option<String> {
     }
     Some(format!("https://lrclib.net/api/search?track_name={}&artist_name={}", encode(&song), encode(artist)))
 }
+/// How many milliseconds to wait before asking again, after that many times without an answer. Soon at first: a minute is a
+/// good part of a song.
+pub fn patience(unheard: u32) -> u64 {
+    [5_000, 15_000, 60_000][unheard.min(2) as usize]
+}
 /// The recordings in an answer that say when each line is sung.
 pub fn songs(json: &str) -> Vec<Song> {
     let v: Value = serde_json::from_str(json).unwrap_or_default();
@@ -127,6 +132,15 @@ mod tests {
         }
         assert_eq!(address("Band - A Song (Official Audio)", "Band - Topic", 200.0).unwrap(), "https://lrclib.net/api/search?track_name=A%20Song&artist_name=Band");
         assert_eq!((address("Talk", "", 200.0), address("Talk", "Channel", 5000.0), address(" ", "x", 200.0)), (None, None, None));
+    }
+    #[test]
+    fn asks_again_soon_but_not_for_ever() {
+        assert_eq!([0, 1, 2, 3, u32::MAX].map(patience), [5_000, 15_000, 60_000, 60_000, 60_000]);
+    }
+    #[test]
+    fn a_length_that_comes_late_makes_a_song_of_it() {
+        assert_eq!(address("Song", "Band", 12.0), None, "as long as what was said before it");
+        assert!(address("Song", "Band", 212.0).is_some());
     }
     #[test]
     fn takes_the_recording_of_the_same_length() {
