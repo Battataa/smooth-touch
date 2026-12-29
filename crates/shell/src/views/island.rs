@@ -7,7 +7,7 @@ use smooth_core::island::Metrics;
 use smooth_core::rect;
 
 pub fn metrics(st: &State, bar_top: bool) -> Metrics {
-    let strip = if bar_top { crate::layout::STRIP } else { 0.0 };
+    let strip = if bar_top { crate::layout::strip(st) } else { 0.0 };
     Metrics::new(st.cfg.alerts.island_size, st.cfg.bar.edge, strip)
 }
 

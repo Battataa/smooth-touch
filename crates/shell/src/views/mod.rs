@@ -25,7 +25,7 @@ pub mod topic {
     pub const SOUND: u32 = 1 << 2;
     pub const NET: u32 = 1 << 3;
     pub const POWER: u32 = 1 << 4;
-    pub const STATS: u32 = 1 << 5;
+    pub const CPU: u32 = 1 << 5;
     pub const APPS: u32 = 1 << 6;
     pub const ICONS: u32 = 1 << 7;
     pub const NOTES: u32 = 1 << 8;
@@ -45,9 +45,16 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
-    pub const STEAM: u32 = 1 << 25;
-    pub const T3CHAT: u32 = 1 << 26;
-    pub const PERIPHERALS: u32 = 1 << 27;
+    pub const STEAM: u32 = 1 << 30;
+    pub const T3CHAT: u32 = 1 << 31;
+    pub const PERIPHERALS: u32 = POWER;
+    pub const MEMORY: u32 = 1 << 25;
+    pub const DISKS: u32 = 1 << 26;
+    pub const TRAFFIC: u32 = 1 << 27;
+    pub const STATS: u32 = CPU | MEMORY | DISKS | TRAFFIC;
+    pub const KEYBOARD: u32 = 1 << 28;
+    /// Another second on the clock of the bar.
+    pub const SECOND: u32 = 1 << 29;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -70,6 +77,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
+        What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::NotifIsland(_) => tr("Notifications").into(),
@@ -82,12 +90,15 @@ pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD,
+        What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS,
+        What::Island(I::Memory) => MEMORY,
+        What::Island(I::Cpu | I::Gpu) => CPU,
+        What::Island(I::Disk) => DISKS,
+        What::Island(I::Network) => TRAFFIC,
         What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) => LIMITS | CLOCK | T3CHAT,
         What::Widget(I::Ai) => LIMITS | CLOCK | T3CHAT | EDIT | VIEW,
@@ -105,11 +116,12 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA | PERIPHERALS,
+        What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA | PERIPHERALS,
         What::Weather => WEATHER,
         What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::NotifIsland(_) => NOTES | ICONS,
@@ -165,6 +177,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", start::searching(st)), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
+        What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::NotifIsland(seq) => (format!("ni:{seq}"), String::new()),
         What::Widget(I::Gpu) => (format!("gpu{:?}", st.gpu_tab), String::new()),
@@ -208,7 +221,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
             let wide = t.lines().enumerate().map(|(n, l)| sh.measure(l, 12.5, if n == 0 { 600 } else { 400 }, None).0).fold(0.0, f32::max);
             (wide.min(420.0).ceil() + 26.0, 14.0 + 18.0 * t.lines().count() as f32)
         }
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::NotifIsland(seq) => island::size(st, sh, ctx, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
@@ -348,6 +361,7 @@ pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f3
     (s.0.max(row.0 + bar::LIFT * 2.0).max(PANEL), s.1 + row.1 + bar::LIFT)
 }
 
+pub use home::{crowded_out, day, day_row};
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {

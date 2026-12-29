@@ -96,7 +96,7 @@ const STARTED: u64 = 1 << 10;
 
 /// Reads one `appmanifest_….acf`.
 pub fn game(text: &str) -> Option<Game> {
-    let first = |k: &str| vdf(text, k).first().copied();
+    let first = |k: &str| vdf(text, k).into_iter().next();
     let number = |k: &str| first(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let (id, name) = (first("appid")?, first("name")?);
     // What several games share is no game.
@@ -116,13 +116,13 @@ pub fn game(text: &str) -> Option<Game> {
         }
     });
     Some(Game {
-        id: id.into(),
-        name: name.into(),
+        id,
+        name,
         installed: flags & INSTALLED != 0,
         favourite: false,
         load,
         played: number("LastPlayed") as i64,
-        dir: first("installdir").unwrap_or_default().into(),
+        dir: first("installdir").unwrap_or_default(),
         added: None,
         exe: String::new(),
         minutes: 0,

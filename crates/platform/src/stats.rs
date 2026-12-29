@@ -1,4 +1,5 @@
 //! Processor, graphics, memory, disks, network traffic. Read only while something shows them.
+use smooth_core::flow::{Count, Flow};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -55,7 +56,8 @@ type ConnKey = (u32, u32, u32, u32);
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
-    net: Option<(u64, u64, Instant)>,
+    net: Flow,
+    net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
@@ -64,7 +66,7 @@ pub struct Sampler {
     top_at: Option<Instant>,
     /// `(bytes_in, bytes_out)` per established TCPv4 connection for `net_apps()`.
     per_conn: HashMap<ConnKey, (u64, u64)>,
-    net_at: Option<Instant>,
+    apps_at: Option<Instant>,
     /// `(creation_time, path)` per PID, and what Windows writes its list into.
     names: HashMap<u32, (u64, String)>,
     list: Vec<u64>,
@@ -251,14 +253,10 @@ impl Sampler {
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let (rx, tx) = traffic();
+        let traffic = traffic();
         let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
-        }
-        self.net = Some((rx, tx, now));
+        let secs = self.net_at.replace(now).map_or(0.0, |at| (now - at).as_secs_f64());
+        let (down, up) = self.net.speed(traffic, secs);
         let mut list = if disks { self::disks() } else { vec![] };
         if disk_activity && !list.is_empty() {
             self.activity(&mut list);
@@ -320,7 +318,8 @@ impl Sampler {
             if !exe.is_empty() {
                 let entry = by_exe.entry(exe.clone()).or_insert((0.0, 0));
                 entry.0 += cpu;
-                entry.1 += e.private as u64;
+                // The number Task Manager shows. Older builds leave it empty.
+                entry.1 += if e.private_set > 0 { e.private_set as u64 } else { e.private as u64 };
             }
             names.insert(pid, (e.created, exe));
         });
@@ -341,7 +340,7 @@ impl Sampler {
     /// Drop cached per-connection network counters so reopening the widget starts fresh.
     pub fn clear_net(&mut self) {
         self.per_conn.clear();
-        self.net_at = None;
+        self.apps_at = None;
     }
 
     /// Apps currently using the network, grouped by executable path.
@@ -349,10 +348,10 @@ impl Sampler {
     /// includes active non-loopback TCPv4/TCPv6 connection counts for every app.
     pub fn net_apps(&mut self, n: usize) -> Vec<NetApp> {
         let now = Instant::now();
-        if self.net_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
+        if self.apps_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
             self.clear_net();
         }
-        let dt = self.net_at.map(|t| now.saturating_duration_since(t).as_secs_f64()).filter(|&s| s > 0.05);
+        let dt = self.apps_at.map(|t| now.saturating_duration_since(t).as_secs_f64()).filter(|&s| s > 0.05);
         let mut by_exe: HashMap<String, (f64, f64, u32)> = HashMap::new();
         let mut exe_cache: HashMap<u32, Option<String>> = HashMap::new();
         let mut resolve = |pid: u32| -> Option<String> { exe_cache.entry(pid).or_insert_with(|| if pid == 0 { None } else { crate::util::process_path(pid).map(|p| p.to_lowercase()) }).clone() };
@@ -385,7 +384,7 @@ impl Sampler {
             by_exe.entry(exe).or_default().2 += 1;
         }
         self.per_conn = seen;
-        self.net_at = Some(now);
+        self.apps_at = Some(now);
         let mut out: Vec<NetApp> = by_exe.into_iter().map(|(exe, (down, up, connections))| NetApp { exe, down, up, connections }).collect();
         sort_net_apps(&mut out);
         out.truncate(n);
@@ -521,18 +520,15 @@ fn process_cpu(old: Option<(u64, u64)>, created: u64, used: u64, dt: u64) -> f32
     }
 }
 
-fn traffic() -> (u64, u64) {
+fn traffic() -> Option<Count> {
     unsafe {
         // Only the interface that leads to the internet; virtual ones would count twice.
         let mut i = 0u32;
         if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return (0, 0);
+            return None;
         }
         let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
-        if GetIfEntry2(&mut row).is_err() {
-            return (0, 0);
-        }
-        (row.InOctets, row.OutOctets)
+        GetIfEntry2(&mut row).is_ok().then_some(Count { adapter: i, down: row.InOctets, up: row.OutOctets })
     }
 }
 
@@ -759,10 +755,10 @@ mod tests {
         ];
         sort_net_apps(&mut apps);
         assert_eq!(apps.iter().map(|a| a.exe.as_str()).collect::<Vec<_>>(), ["busy", "idle_b", "idle_a"]);
-        let mut s = Sampler { net_at: Some(Instant::now()), ..Default::default() };
+        let mut s = Sampler { apps_at: Some(Instant::now()), ..Default::default() };
         s.per_conn.insert((1, 2, 3, 4), (10, 20));
         s.clear_net();
         assert!(s.per_conn.is_empty());
-        assert!(s.net_at.is_none());
+        assert!(s.apps_at.is_none());
     }
 }

@@ -64,8 +64,8 @@ fn unit(name: &str) -> Option<(&'static str, f64)> {
     UNITS.iter().find(|(n, _, _)| *n == name).map(|(_, label, factor)| (*label, *factor))
 }
 
-/// Returns `(answer, explanation)`, e.g. `("6.21 mi", "10 km in miles")`.
-pub fn convert(query: &str) -> Option<(String, String)> {
+/// Returns `(answer, explanation)`, e.g. `("6.21 mi", "10 km in miles")`. `comma`: whether decimals are written with one.
+pub fn convert(query: &str, comma: bool) -> Option<(String, String)> {
     let q = query.trim().to_lowercase().replace('°', "");
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.len() != 4 || !matches!(words[2], "to" | "in" | "=") {
@@ -77,10 +77,10 @@ pub fn convert(query: &str) -> Option<(String, String)> {
     }
     // Temperature is affine, not a ratio.
     if matches!(words[1], "c" | "celsius") && matches!(words[3], "f" | "fahrenheit") {
-        return Some((format!("{} °F", crate::calc::show(value * 9.0 / 5.0 + 32.0)), query.trim().to_string()));
+        return Some((format!("{} °F", crate::calc::show(value * 9.0 / 5.0 + 32.0, comma)), query.trim().to_string()));
     }
     if matches!(words[1], "f" | "fahrenheit") && matches!(words[3], "c" | "celsius") {
-        return Some((format!("{} °C", crate::calc::show((value - 32.0) * 5.0 / 9.0)), query.trim().to_string()));
+        return Some((format!("{} °C", crate::calc::show((value - 32.0) * 5.0 / 9.0, comma)), query.trim().to_string()));
     }
     let (from_label, from_factor) = unit(words[1])?;
     let (to_label, to_factor) = unit(words[3])?;
@@ -88,7 +88,7 @@ pub fn convert(query: &str) -> Option<(String, String)> {
         return None;
     }
     let answer = value * from_factor / to_factor;
-    answer.is_finite().then(|| (format!("{} {to_label}", crate::calc::show(answer)), query.trim().to_string()))
+    answer.is_finite().then(|| (format!("{} {to_label}", crate::calc::show(answer, comma)), query.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -97,11 +97,12 @@ mod tests {
 
     #[test]
     fn converts_common_units() {
-        assert_eq!(convert("10 km to miles").unwrap().0, "6.2137119224 mi");
-        assert_eq!(convert("72 f in c").unwrap().0, "22.2222222222 °C");
-        assert_eq!(convert("100 c to f").unwrap().0, "212 °F");
-        assert_eq!(convert("1 gb to mb").unwrap().0, "1000 MB");
-        assert!(convert("10 km to kg").is_none());
-        assert!(convert("hello world").is_none());
+        assert_eq!(convert("10 km to miles", false).unwrap().0, "6.2137119224 mi");
+        assert_eq!(convert("10 km to miles", true).unwrap().0, "6,2137119224 mi");
+        assert_eq!(convert("72 f in c", false).unwrap().0, "22.2222222222 °C");
+        assert_eq!(convert("100 c to f", false).unwrap().0, "212 °F");
+        assert_eq!(convert("1 gb to mb", false).unwrap().0, "1000 MB");
+        assert!(convert("10 km to kg", false).is_none());
+        assert!(convert("hello world", false).is_none());
     }
 }

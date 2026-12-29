@@ -8,8 +8,28 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Storage::Search::*;
 use windows::Storage::*;
+use windows::Win32::Foundation::WAIT_OBJECT_0;
+use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
 use windows::Win32::System::Com::{CLSIDFromProgID, CoCreateInstance, IDispatch, CLSCTX_INPROC_SERVER, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS};
+use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_BSTR, VT_EMPTY, VT_I2, VT_I4, VT_UI4};
+
+/// Reports whenever something in a folder is written, renamed or deleted; sleeps in between.
+pub fn watch(dir: &std::path::Path, post: crate::Post<()>) {
+    let dir = HSTRING::from(dir.as_os_str());
+    crate::util::thread("files-watch", move || unsafe {
+        let Ok(h) = FindFirstChangeNotificationW(&dir, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
+        while WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0 {
+            // Asked for again first, so that nothing is missed in between.
+            let more = FindNextChangeNotification(h).is_ok();
+            post(());
+            if !more {
+                break;
+            }
+        }
+        let _ = FindCloseChangeNotification(h);
+    });
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -21,7 +41,7 @@ pub struct Hit {
 }
 
 /// Noise paths that clutter results, duplicate installed apps, or live inside AppData.
-const OF_NO_USE: [&str; 4] = [r"\appdata\", r"\start menu\", r"\$recycle.bin\", r"\desktop.ini"];
+const OF_NO_USE: [&str; 6] = [r"\appdata\", r"\start menu\", r"\node_modules\", r"\__pycache__\", r"\$recycle.bin\", r"\desktop.ini"];
 
 /// Directories skipped during the bounded unindexed fallback scan.
 const SKIP_DIRS: [&str; 19] = [
@@ -537,11 +557,13 @@ fn search_winrt(query: &str, max: usize) -> Result<Vec<Hit>> {
     sort.Clear()?;
     sort.Append(&SortEntry { PropertyName: h!("System.DateModified").clone(), AscendingOrder: false })?;
     let dir = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(home))?.join()?;
-    let items = dir.CreateItemQueryWithOptions(&o)?.GetItemsAsync(0, max as u32)?.join()?;
+    // More than needed, as the folders of programs can fill the first ones.
+    let items = dir.CreateItemQueryWithOptions(&o)?.GetItemsAsync(0, 4 * max as u32)?.join()?;
     Ok(items
         .into_iter()
         .filter_map(|i| Some(Hit { name: i.Name().ok()?.to_string(), path: i.Path().ok()?.to_string(), folder: i.IsOfType(StorageItemTypes::Folder).unwrap_or(false), content: false }))
         .filter(|h| !h.path.is_empty() && !is_noisy_path(&h.path))
+        .take(max)
         .collect())
 }
 
@@ -575,6 +597,7 @@ mod tests {
         assert!(is_noisy_path(r"C:\ProgramData\Microsoft\Windows\Start Menu\foo.lnk"));
         assert!(is_noisy_path(r"C:\$Recycle.Bin\S-1-5\item"));
         assert!(is_noisy_path(r"C:\Users\me\Desktop\desktop.ini"));
+        assert!(is_noisy_path(r"D:\app\node_modules\.bin\tsc.cmd") && is_noisy_path(r"C:\py\__pycache__\a.pyc"));
         assert!(!is_noisy_path(r"C:\Users\me\Documents\notes.txt"));
         assert!(is_hidden_attrs(FILE_ATTRIBUTE_HIDDEN));
         assert!(is_hidden_attrs(FILE_ATTRIBUTE_SYSTEM));

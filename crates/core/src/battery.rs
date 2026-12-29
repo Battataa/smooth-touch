@@ -15,6 +15,20 @@ pub enum DeviceKind {
     #[serde(other)]
     Other,
 }
+impl From<crate::bluetooth::DeviceKind> for DeviceKind {
+    fn from(k: crate::bluetooth::DeviceKind) -> DeviceKind {
+        use crate::bluetooth::DeviceKind as K;
+        match k {
+            K::Other => DeviceKind::Other,
+            K::Headphones => DeviceKind::Headset,
+            K::Speaker => DeviceKind::Speaker,
+            K::Keyboard => DeviceKind::Keyboard,
+            K::Mouse => DeviceKind::Mouse,
+            K::Gamepad => DeviceKind::Gamepad,
+            K::Phone => DeviceKind::Phone,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peripheral {
