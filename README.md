@@ -3,14 +3,16 @@
 <p align="center">A lighter Liquid Glass edition of <a href="https://github.com/fursonek/smooth">Smooth</a>, a taskbar and Start replacement for Windows 11.</p>
 <p align="center"><a href="RELEASE_NOTES.md">What is new and how to get it</a> · <a href="CREDITS.md">Credits</a></p>
 
-> **Unofficial, and a beta.** This is a modified version of [fursonek/smooth](https://github.com/fursonek/smooth) 0.6.0, by way of
-> [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.2, changed in December 2026. Please do not take problems
+> **Unofficial, and a beta.** This is a modified version of [fursonek/smooth](https://github.com/fursonek/smooth) as of 29 December 2026, by way of
+> [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.3.3, changed in December 2026. Please do not take problems
 > with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing. Big credit to [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) 
 This fork is mainly just a combination of a lot of wonderful work by the community that hasnt made it into the main furson build. 
 
 **Only in this edition:** live glass at a fraction of the cost, new animations, Steam downloads and the graphics card on the bar,
 notifications at the top of the screen, a choice of what stands beside the song, a music player in quick settings, a chat with T3 Code,
 a button to close windows in Alt+Tab, and settings in groups. [RELEASE_NOTES.md](RELEASE_NOTES.md) has the whole list and the measurements.
+
+![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
 
 ![New in light.3: settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
 

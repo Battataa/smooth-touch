@@ -1,7 +1,8 @@
 name: release
 on:
   push:
-    tags: ["v*"]
+    # The releases of this edition are put together by hand.
+    tags: ["v*", "!v*-light.*"]
 
 permissions: {}
 

@@ -1,4 +1,4 @@
-# Smooth Light 0.6.0-light.4 (beta)
+# Smooth Light 0.6.1-light.5 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -8,6 +8,7 @@ at much less cost.
 
 - [fursonek and the Smooth contributors](https://github.com/fursonek/smooth): Smooth itself
 - [123gg456atonix](https://github.com/123gg456atonix): the Liquid Glass fork this is built on
+- [SaMaili](https://github.com/SaMaili/liquid-glass-renderer): the model for how the glass bends and splits light
 - [Darkmuzishn0001](https://github.com/Darkmuzishn0001): the new animations, the search at the bottom of Start, islands per screen
 - adame: the T3 Code chat
 - [ChamathSadaru](https://github.com/ChamathSadaru): notifications at the top of the screen
@@ -17,17 +18,43 @@ at much less cost.
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
-## Fixed since 0.6.0-light.3
+## Getting this version
 
-- A wireless mouse that answers late could, in rare cases, have brought Smooth down while it read the battery. This only concerns you
-  if *Mouse battery* is on.
+**From light.4 or older you have to do it by hand once**, because those versions never look for new ones: quit Smooth, put the new
+`smooth.exe` in place of the old one and start it. Your settings stay. If you used `--install`, run `smooth.exe --install` again with
+the new file.
 
-To update, quit Smooth, put the new `smooth.exe` in place of the old one and start it. Your settings stay.
-If you used `--install`, run `smooth.exe --install` again with the new file.
+**From now on it updates itself.** The pill tells you when there is a new version of this edition, and one click brings it. Nothing is
+installed without that click. To switch it off: *Settings* → *About* → *Look for new versions*.
 
-![New in light.3: settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
+![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
 
 *Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
+
+## New in 0.6.1-light.5
+
+**New in this edition**
+- **Your Steam games on the bar**, as covers: click one to play, drag it to its place, right-click it for more. Downloads are on top.
+- **The graphics card in detail**: a second tab with its memory, temperatures, clocks, power and fan, from the driver of AMD or NVIDIA.
+- **Computer stats in one pill**, if you like: *Islands* → *Computer stats in one pill*.
+- **Start above its logo**, as a panel of its own, if you like: *Bar* → *Open Start above the logo*.
+- **Updates**, as described above.
+- A click on a notification opens what it is about, such as the chat, when its app listens for clicks.
+- Fixed: notifications you cleared came back after a restart; a Steam download that was called off stayed on the bar as paused; memory
+  kept growing, because Windows keeps a part of every magnifier that is closed.
+
+**From the original Smooth**, with everything by fursonek and contributors up to 29 December 2026
+- A left and a right end for the bar, a layout as in Windows, and settings for each screen. Choose its distance from the edge and any size
+  from 70 to 150 %.
+- A search in the settings, and settings that can be saved to a file and loaded from one.
+- Quick settings you choose and put in order, with new tiles: dark mode, airplane mode, hotspot, VPN, battery saver and mute.
+- Connect Bluetooth headphones and speakers, and see the batteries of Bluetooth devices.
+- Seconds, date and symbols next to the clock, and the language of the keyboard.
+- Many fixes for games in full screen, several screens, Alt+Tab, the search, the calendar and icons in the background.
+
+**From 123gg456atonix's newer versions**
+- A colour wheel for the accent colour, a much faster search for files, and apps you can drag onto the bar from the Explorer.
+- An island for the batteries of your devices, the programs that use the network, and buttons for the music when you point at the pill.
 
 ## New in 0.6.0-light.3
 
@@ -43,7 +70,7 @@ If you used `--install`, run `smooth.exe --install` again with the new file.
 
 ## Everything this edition adds to the fork
 
-Compared with 123gg456atonix's v0.6.0-fork.2. New since 0.6.0-light.3: ★
+What light.4 already had, compared with 123gg456atonix's v0.6.0-fork.2. New in 0.6.0-light.3: ★
 
 **Glass and motion**
 - Live Liquid Glass that costs much less. It only looks at what is behind the glass, slows down when nothing moves, and stops when a
@@ -84,7 +111,7 @@ Compared with 123gg456atonix's v0.6.0-fork.2. New since 0.6.0-light.3: ★
 - A hidden bar came back with an old picture in its glass, and the light at the edge flickered twice. ★ The same picture in Alt+Tab.
 - ★ The lists of programs for memory and processor came a second late.
 - The fog symbol in the weather was a white box.
-- Several ways in which memory kept growing. One is still there, see *Good to know*.
+- Several ways in which memory kept growing.
 
 ## What the fork already added to Smooth
 
@@ -112,7 +139,8 @@ Ryzen 5 7500F, Radeon RX 9060 XT, one 1080p screen at 144 Hz, live glass on, not
 | Processor, of one core | 36–44 % | 0–12 % |
 | Memory | 208–254 MB | about 220–290 MB, nearly 400 MB for a while in heavy use |
 
-These are short measurements of the first version on one PC, so yours will differ. With a window
+These are short measurements of the first version on one PC, so yours will differ. This version, a few minutes after its start on the same
+PC, took 1–2.5 % of one core with nothing being touched, and 250–300 MB. With a window
 moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 15–26 % of one core.
 
 ## Getting it
@@ -121,7 +149,7 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
    `config.toml` from there if you may go back.
 2. Run `smooth.exe --try` to see it beside your normal taskbar, or `smooth.exe` for the real thing.
    `--quit` ends it, and `--restore` brings the Windows taskbar back.
-3. Live glass, notifications at the top, Steam downloads and the graphics card are **off at first**. In the settings: *Appearance* → *Material*,
+3. Live glass, notifications at the top, Steam and the graphics card are **off at first**. In the settings: *Appearance* → *Material*,
    *Notifications* → *Notification island*, *Steam and network* → *Steam downloads*, and *Islands* → *GPU*.
 
 **Windows will probably warn you**, because the file is not signed. Compare it with `SHA256SUMS.txt`, or build it from the source.
@@ -129,17 +157,17 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 ## Good to know
 
 - Needs Windows 11 on x64. Tried on build 26300 only, with one AMD graphics card and one screen.
-- Memory still grows over hours of use: 0.6.0-light.2 reached about 600 MB after three hours. Restarting Smooth brings it
-  back down.
+- Memory is usually around 250 MB. It can jump for a moment when a lot is happening, and comes back down by itself.
+- This version brings together three editions, so it is a big step. If something is wrong, light.4 is still there to go back to.
+- Updating by itself is new and has been tried only up to the download. If it does not work for you, please say so.
 - The T3 Code chat was tried with sample data only, not with a real conversation.
-- It does not update itself. The updater is off, because it would install the official Smooth over this one.
 - Windows shows its own notification pop-ups too, until you turn on *Do not disturb* in Windows.
 - Some of the new settings are in English only.
 
 ## Credits and licence
 
 By [fursonek and the Smooth contributors](https://github.com/fursonek/smooth), [123gg456atonix](https://github.com/123gg456atonix),
-[ChamathSadaru](https://github.com/ChamathSadaru), [avram-florin](https://github.com/avram-florin),
+[SaMaili](https://github.com/SaMaili/liquid-glass-renderer), [ChamathSadaru](https://github.com/ChamathSadaru), [avram-florin](https://github.com/avram-florin),
 [Darkmuzishn0001](https://github.com/Darkmuzishn0001), adame, [Tanuj-Sood](https://github.com/Tanuj-Sood) and [SinghZoren](https://github.com/SinghZoren). `CREDITS.md` in the source says who did what.
 The changes new in this edition were written with Claude, an AI model by Anthropic.
 

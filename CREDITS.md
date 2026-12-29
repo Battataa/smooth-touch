@@ -5,7 +5,9 @@ Smooth Light is an unofficial, modified edition. Nearly all of it was made by ot
 - **[fursonek](https://github.com/fursonek)** and the [contributors to Smooth](https://github.com/fursonek/smooth/graphs/contributors):
   the program itself, [fursonek/smooth](https://github.com/fursonek/smooth), as of 29 December 2026.
 - **[123gg456atonix](https://github.com/123gg456atonix)**: the [fork](https://github.com/123gg456atonix/smooth) this edition is built on
-  (v0.6.0-fork.2), with the Liquid Glass material, Wallpaper Engine support, press styles, the custom logo and more.
+  (v0.6.0-fork.2, and later its changes up to v0.6.0-fork.3.3), with the Liquid Glass material, Wallpaper Engine support, press styles, the custom logo and more.
+- **[SaMaili](https://github.com/SaMaili)**: the [liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer), a recreation
+  of Apple's Liquid Glass in Rust, from which 123gg456atonix adapted how the glass bends and splits light.
 - **[ChamathSadaru](https://github.com/ChamathSadaru)**: notifications at the top of the screen, with the countdown ring and stacking
   ([proposal 865](https://github.com/fursonek/smooth/pull/865)).
 - **[avram-florin](https://github.com/avram-florin)**: reading notifications without asking Windows to rewrite its list
