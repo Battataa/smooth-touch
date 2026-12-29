@@ -12,6 +12,21 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
+/// How fine the finest screen is, in percent. Covers are kept no larger than they are drawn.
+pub static FINE: AtomicI32 = AtomicI32::new(100);
+fn drawn(size: f32) -> u32 {
+    // They grow a little under the pointer.
+    (size * 1.1 * FINE.load(Relaxed) as f32 / 100.0).ceil() as u32
+}
+
+/// Covers of games, by the number Steam knows them by. Those that the panel opens with stay, the others go with it.
+pub const COVER: &str = "cover:";
+/// The wide ones.
+pub const BANNER: &str = "banner:";
+pub fn of_game(key: &str) -> bool {
+    key.starts_with(COVER) || key.starts_with(BANNER)
+}
+
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix("preview:") {
@@ -19,6 +34,12 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(BIG) {
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
+    }
+    if let Some(id) = key.strip_prefix(COVER) {
+        return smooth_platform::steam::cover(id, drawn(crate::views::steam::TILE.1));
+    }
+    if let Some(id) = key.strip_prefix(BANNER) {
+        return smooth_platform::steam::banner(id, drawn(crate::views::steam::TILE.0));
     }
     if let Some(p) = key.strip_prefix("wall:") {
         let img = if smooth_core::wallpaper_engine::is_project(p) { smooth_platform::wallpaper_engine::preview_of(p).unwrap_or_default() } else { p.to_string() };

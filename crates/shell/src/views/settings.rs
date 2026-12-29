@@ -6,7 +6,7 @@ use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::release::{Version, UPDATES};
+use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -57,7 +57,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::EDITION, top, 15.0, 600, c.text);
+    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     const HEAD: f32 = 24.0;
     let groups = groups();
     // All of it fits, also where the window has to be lower.
@@ -222,9 +222,10 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Batteries => "Device batteries",
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
-        Island::Steam => "Steam downloads",
+        Island::Steam => "Steam",
     }
 }
 
@@ -290,6 +291,14 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.slider(r, cfg.look.shadow_opacity, None, "Shadow opacity", Slide::ShadowOpacity);
                 }
             }
+            if let Some(q) = l.row("Darken when maximized", "Darkens the space beside the bar behind a maximized app", 250.0) {
+                let op = cfg.bar.maximized_shade.clamp(0.0, 1.0);
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                l.ui.slider(slider, op, None, "Darken when maximized", Slide::MaximizedShade);
+                let label = if op <= 0.005 { "Off".to_string() } else { format!("{}%", (op * 100.0).round() as u32) };
+                let color = l.ui.c.text;
+                l.ui.right(&label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
             accent(l);
             if cfg.look.logo.is_empty() {
                 l.button("Logo", "Replace the Smooth logo with your own image", "Choose…", Act::ChooseLogo);
@@ -324,6 +333,9 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            if !cfg.bar.floating_panels {
+                l.toggle("Open Start above the logo", "As a panel of its own instead of in the pill in the middle", cfg.bar.start_at_logo, |c| c.bar.start_at_logo ^= true);
+            }
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),
@@ -340,15 +352,16 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(
-                    island_name(i),
-                    if i == Island::Steam { "Only there while there is a download" } else { "" },
-                    on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
-                );
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+            }
+            if cfg.bar.order.iter().filter(|i| i.measures()).count() > 1 {
+                l.toggle("Computer stats in one pill", "Memory, processor, GPU, disks and network as buttons next to each other", cfg.bar.stats_together, |c| c.bar.stats_together ^= true);
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            }
+            if cfg.bar.order.contains(&Island::Wallpaper) {
+                l.toggle("Wallpaper Engine", "Show Wallpaper Engine projects in the Wallpaper menu", cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
             }
             if cfg.bar.all_screens {
                 l.section(tr("On the other screens"));
@@ -434,10 +447,21 @@ fn rows(l: &mut List, p: Page) {
             let on = cfg.bar.order.contains(&Island::Steam);
             l.switch(
                 island_name(Island::Steam),
-                "On the bar, only while there is a download",
+                "Your games and downloads on the bar",
                 on,
                 Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Steam) } else { c.bar.order.push(Island::Steam) })),
             );
+            if on {
+                l.pick("Show it", "", picks!(cfg.steam.only_downloads, steam.only_downloads; tr("Always") => false, "While downloading" => true));
+                l.toggle(tr("Only favourites"), tr("Only the games you marked as favourites in Steam"), cfg.steam.favourites_only, |c| c.steam.favourites_only ^= true);
+                l.toggle(tr("Recently played"), tr("A row below the other games"), cfg.steam.recent, |c| c.steam.recent ^= true);
+                l.toggle(tr("Show my status"), "", cfg.steam.status, |c| c.steam.status ^= true);
+                for g in l.ui.st.steam.games.iter().filter(|g| cfg.steam.hidden.contains(&g.id)) {
+                    let k = g.id.clone();
+                    l.button(&g.name, tr("Hidden from the Steam panel"), tr("Show again"), Act::Set(Rc::new(move |c| c.steam.hidden.retain(|x| *x != k))));
+                }
+            }
+            l.section(tr("Network"));
             let on = cfg.bar.order.contains(&Island::Network);
             l.switch(
                 island_name(Island::Network),
@@ -583,6 +607,7 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+            l.toggle("Show seconds on clock", "Displays seconds on the taskbar clock", cfg.general.clock_seconds, |c| c.general.clock_seconds ^= true);
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
@@ -596,6 +621,10 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle("Notification sound", "Plays the Windows default notification sound", cfg.alerts.sound, |c| c.alerts.sound ^= true);
+            if cfg.alerts.sound {
+                l.button("Change notification sound", "Opens Windows Sound settings (Notification)", tr("Open settings"), Act::OpenSoundSettings);
+            }
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
@@ -646,6 +675,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("New window of that app")),
                 ("Win + A", tr("Quick settings")),
+                ("Win + X", "System tools"),
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
@@ -669,33 +699,24 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            if UPDATES {
-                l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
-            } else {
-                l.note("Nothing, unless you switch it on: weather (Open-Meteo), lyrics (LRCLIB), calendars and other addresses you add, public contributions from GitHub. Web searches open in your browser.");
-            }
+            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.note("What you write or attach in the T3 Code chat goes to T3 Code, and from there to the AI you chose. If you dictate, Windows sends the sound to Microsoft.");
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(smooth_core::EDITION);
-            if UPDATES {
-                let u = &st.update;
-                let title = format!("{} {}", tr("Version"), Version::own());
-                let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
-                match (&u.stage, u.newer()) {
-                    (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                    (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                    (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                    (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
-                }
-                l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
-            } else {
-                l.row(&format!("{} {}", tr("Version"), smooth_core::EDITION_VERSION), "An unofficial edition; it does not look for new versions", 0.0);
-                l.note("Made from Smooth by fursonek and contributors, and the Liquid Glass fork by 123gg456atonix. New notifications by ChamathSadaru, reading them by avram-florin. Animations by Darkmuzishn0001, T3 Code chat by adame.");
+            l.section(smooth_core::APP);
+            let u = &st.update;
+            let title = format!("{} {}", tr("Version"), Version::own());
+            let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
+            match (&u.stage, u.newer()) {
+                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
+                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
+                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
+            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -705,37 +726,129 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+fn hue_wheel_bitmap(size: u32) -> std::rc::Rc<smooth_compose::Bitmap> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<u32, std::rc::Rc<smooth_compose::Bitmap>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(b) = cache.borrow().get(&size) {
+            return b.clone();
+        }
+        let s = size as usize;
+        let mut bgra = vec![0u8; s * s * 4];
+        let half = (size as f32) / 2.0;
+        let radius = half - 1.0;
+        for y in 0..s {
+            for x in 0..s {
+                let dx = x as f32 + 0.5 - half;
+                let dy = y as f32 + 0.5 - half;
+                let dist = dx.hypot(dy);
+                if dist <= radius + 1.0 {
+                    let aa = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    let sat = (dist / radius).clamp(0.0, 1.0);
+                    let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                    let col = smooth_core::color::Color::from_hsv(hue, sat, 1.0);
+                    let i = (y * s + x) * 4;
+                    // Premultiplied BGRA.
+                    bgra[i] = (col.b * aa * 255.0).round() as u8;
+                    bgra[i + 1] = (col.g * aa * 255.0).round() as u8;
+                    bgra[i + 2] = (col.r * aa * 255.0).round() as u8;
+                    bgra[i + 3] = (aa * 255.0).round() as u8;
+                }
+            }
+        }
+        let bmp = smooth_compose::Bitmap::new(size, size, bgra);
+        cache.borrow_mut().insert(size, bmp.clone());
+        bmp
+    })
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
-    let c = l.ui.c;
-    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
-    let mut x = q.right();
-    for hex in choices.iter().rev() {
-        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 31.0;
-        let letter = match *hex {
-            "" => "A",
-            "windows" => "W",
-            _ => "",
-        };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if !letter.is_empty() {
-            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
+    let is_custom = !cur.is_empty() && cur != "windows";
+    let custom_col = smooth_core::color::Color::parse(&cur).unwrap_or(st.accent);
+    let wheel_open = st.accent_open;
+
+    if let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 132.0) {
+        let c = l.ui.c;
+        let mut x = q.right();
+
+        // 1. Custom colour wheel toggle button (rainbow wheel ring + live swatch center).
+        let wr = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let mini = hue_wheel_bitmap(64);
+        l.ui.p.image(&mini, wr.center(22.0, 22.0), 11.0, 1.0);
+        if is_custom {
+            l.ui.p.circle(wr.cx(), wr.cy(), 5.5, custom_col);
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        } else if wheel_open {
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.accent, c.accent);
         }
-        if *hex == cur {
-            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        l.ui.spot(wr, "Custom colour wheel", 13.0, Act::ToggleAccentWheel).role = Role::Radio(is_custom);
+
+        // 2. Windows system accent (`W`).
+        let win_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let win_col = st.look.accent.map(|v| smooth_core::color::readable(smooth_core::color::rgb(v))).unwrap_or(st.accent);
+        l.ui.p.circle(win_r.cx(), win_r.cy(), 10.0, win_col);
+        l.ui.center("W", win_r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        if cur == "windows" {
+            l.ui.p.ring(win_r.cx(), win_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        let v = hex.to_string();
-        let name = match *hex {
-            "" => tr("Automatic"),
-            "windows" => tr("As in Windows"),
-            _ => hex,
-        };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(win_r, tr("As in Windows"), 13.0, Act::Set(Rc::new(|c| c.look.accent = "windows".into()))).role = Role::Radio(cur == "windows");
+
+        // 3. Automatic wallpaper accent (`A`).
+        let auto_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        l.ui.p.circle(auto_r.cx(), auto_r.cy(), 10.0, st.accent);
+        l.ui.center("A", auto_r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        if cur.is_empty() {
+            l.ui.p.ring(auto_r.cx(), auto_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        l.ui.spot(auto_r, tr("Automatic"), 13.0, Act::Set(Rc::new(|c| c.look.accent.clear()))).role = Role::Radio(cur.is_empty());
+    }
+
+    // Inline expandable HSV colour wheel + brightness slider + live hex readout.
+    if wheel_open {
+        let mut r = l.a.cut_top(168.0);
+        l.a.cut_top(6.0);
+        if !l.dry {
+            let c = l.ui.c;
+            l.ui.p.fill(r, 14.0, c.card);
+            r = r.inset(16.0, 14.0);
+            let wheel_sz = r.h.min(140.0);
+            let wheel = r.cut_left(wheel_sz).center(wheel_sz, wheel_sz);
+            let bmp = hue_wheel_bitmap(224);
+            l.ui.p.image(&bmp, wheel, wheel_sz / 2.0, 1.0);
+
+            // Show current hue/sat marker dot.
+            let active = if is_custom { custom_col } else { st.accent };
+            let (h, s, v) = active.hsv();
+            let rad = wheel_sz / 2.0 - 1.0;
+            let ang = h.to_radians();
+            let mx = wheel.cx() + ang.cos() * s * rad;
+            let my = wheel.cy() + ang.sin() * s * rad;
+            l.ui.p.circle(mx, my, 8.5, smooth_core::color::Color::BLACK.alpha(0.35));
+            l.ui.p.circle(mx, my, 7.0, active);
+            l.ui.p.ring(mx, my, 7.0, 2.0, 1.0, smooth_core::color::Color::WHITE, smooth_core::color::Color::WHITE);
+            l.ui.spot(wheel, "Colour wheel", wheel_sz / 2.0, Act::AccentWheel).glow = None;
+
+            r.cut_left(20.0);
+            // Right column: swatch + editable #RRGGBB hex field + brightness slider.
+            let mut top = r.cut_top(38.0);
+            let sw = top.cut_left(36.0).center(34.0, 34.0);
+            l.ui.p.circle(sw.cx(), sw.cy(), 17.0, active);
+            l.ui.p.ring(sw.cx(), sw.cy(), 17.0, 1.2, 1.0, c.line, c.line);
+            top.cut_left(12.0);
+            let hex_r = rect(top.x, top.cy() - 16.0, 128.0_f32.min(top.w), 32.0);
+            l.ui.field(hex_r, Field::AccentHex, "#RRGGBB", None, 13.5);
+
+            r.cut_top(18.0);
+            l.ui.text("Brightness", r.cut_top(20.0), 12.0, 600, c.dim);
+            r.cut_top(4.0);
+            let norm_v = ((v - 0.25) / 0.75).clamp(0.0, 1.0);
+            l.ui.slider(r.cut_top(30.0), norm_v, None, "Brightness", Slide::AccentValue);
+        }
     }
 }
 

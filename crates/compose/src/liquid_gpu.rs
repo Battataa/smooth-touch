@@ -268,6 +268,15 @@ struct ScreenTex {
     last_frost_q: i32,
 }
 
+/// A place in memory that the graphics card can read from.
+struct Ramp {
+    tex: ID3D11Texture2D,
+    w: u32,
+    h: u32,
+}
+/// So many are enough for the parts of a frame while the card still reads those of the one before.
+const RAMPS: usize = 6;
+
 pub struct LiquidGpu {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -279,6 +288,8 @@ pub struct LiquidGpu {
     blur_cb: ID3D11Buffer,
     glass_cb: ID3D11Buffer,
     screens: HashMap<usize, ScreenTex>,
+    /// Where parts of a picture wait for the graphics card, the one used longest ago first.
+    ramps: Vec<Ramp>,
 }
 
 fn compile(src: &str, target: &str) -> Result<Vec<u8>> {
@@ -396,6 +407,7 @@ impl LiquidGpu {
                 blur_cb,
                 glass_cb,
                 screens: HashMap::new(),
+                ramps: vec![],
             })
         }
     }
@@ -421,7 +433,18 @@ impl LiquidGpu {
         if let Some(gpu) = Self::shared() {
             let mut g = gpu.borrow_mut();
             g.screens.clear();
+        }
+        Self::rest();
+    }
+    /// Nothing moves any more: give back what is only needed for that. The pictures stay.
+    pub fn rest() {
+        if let Some(gpu) = INSTANCE.with(|c| c.borrow().clone().flatten()) {
+            let mut g = gpu.borrow_mut();
+            g.ramps.clear();
             unsafe {
+                // What was let go of is only free once the card has heard of it.
+                g.ctx.ClearState();
+                g.ctx.Flush();
                 if let Ok(dxgi) = g.device.cast::<IDXGIDevice3>() {
                     dxgi.Trim();
                 }
@@ -441,7 +464,10 @@ impl LiquidGpu {
         let to = D3D11_BOX { left: x as u32, top: y as u32, front: 0, right: (x + w) as u32, bottom: (y + h) as u32, back: 1 };
         let g = &mut *g;
         let Some(entry) = g.screens.get_mut(&key) else { return false };
-        unsafe { g.ctx.UpdateSubresource(&entry.sharp_tex, 0, Some(&to), bgra.as_ptr() as _, w as u32 * 4, 0) };
+        // The driver would keep a copy of its own for every frame, over a hundred megabytes in no time.
+        if ramp(&g.device, &g.ctx, &mut g.ramps, &entry.sharp_tex, &to, bgra).is_none() {
+            unsafe { g.ctx.UpdateSubresource(&entry.sharp_tex, 0, Some(&to), bgra.as_ptr() as _, w as u32 * 4, 0) };
+        }
         entry.last_frost_q = -1;
         true
     }
@@ -561,6 +587,51 @@ impl LiquidGpu {
     }
 }
 
+/// Bring part of a picture to the graphics card over a place that is used again and again. None if none is free.
+fn ramp(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, all: &mut Vec<Ramp>, to: &ID3D11Texture2D, at: &D3D11_BOX, bgra: &[u8]) -> Option<()> {
+    let (w, h) = (at.right - at.left, at.bottom - at.top);
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    let free = |r: &Ramp, m: &mut D3D11_MAPPED_SUBRESOURCE| unsafe { ctx.Map(&r.tex, 0, D3D11_MAP_WRITE, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(m)).is_ok() };
+    let found = all.iter().position(|r| (r.w, r.h) == (w, h) && free(r, &mut m));
+    let r = match found {
+        Some(i) => all.remove(i),
+        None => {
+            // Sizes come and go with the panels.
+            if all.len() >= RAMPS {
+                all.remove(0);
+            }
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                ..Default::default()
+            };
+            let mut tex = None;
+            unsafe { dev.CreateTexture2D(&desc, None, Some(&mut tex)).ok()? };
+            let r = Ramp { tex: tex?, w, h };
+            if !free(&r, &mut m) {
+                return None;
+            }
+            r
+        }
+    };
+    let line = w as usize * 4;
+    for (y, l) in bgra.chunks_exact(line).take(h as usize).enumerate() {
+        unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), (m.pData as *mut u8).add(y * m.RowPitch as usize), line) };
+    }
+    unsafe {
+        ctx.Unmap(&r.tex, 0);
+        ctx.CopySubresourceRegion(to, 0, at.left, at.top, 0, &r.tex, 0, None);
+    }
+    all.push(r);
+    Some(())
+}
+
 pub struct GpuLens {
     gpu: Rc<RefCell<LiquidGpu>>,
     pub visual: SpriteVisual,
@@ -675,5 +746,58 @@ impl GpuLens {
             let _ = self.swap.Present(0, DXGI_PRESENT(0));
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_arrive_where_they_belong() {
+        // Not every PC that tests has a graphics card.
+        if LiquidGpu::shared().is_none() {
+            return;
+        }
+        let (w, h) = (64u32, 48u32);
+        let wall = Bitmap::new(w, h, vec![7; (w * h * 4) as usize]);
+        let mut want = wall.bgra.clone();
+        // More than there are places for, in two sizes, one over the other.
+        for i in 0..40u8 {
+            let (x, y, pw, ph) = if i % 3 == 0 { (3, 5, 21, 9) } else { (10 + i as i32 % 5, 8, 30, 30) };
+            let part: Vec<u8> = (0..pw * ph * 4).map(|n| (n as u8).wrapping_mul(3).wrapping_add(i)).collect();
+            assert!(LiquidGpu::patch(&wall, (x, y, pw, ph), &part));
+            for (r, line) in part.chunks_exact(pw as usize * 4).enumerate() {
+                let to = ((y as usize + r) * w as usize + x as usize) * 4;
+                want[to..to + line.len()].copy_from_slice(line);
+            }
+            if i == 20 {
+                LiquidGpu::rest();
+            }
+        }
+        let gpu = LiquidGpu::shared().unwrap();
+        let g = gpu.borrow();
+        assert!(g.ramps.len() <= RAMPS);
+        let from = &g.screens[&(Rc::as_ptr(&wall) as usize)].sharp_tex;
+        let mut got = vec![];
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            from.GetDesc(&mut desc);
+            (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut read = None;
+            g.device.CreateTexture2D(&desc, None, Some(&mut read)).unwrap();
+            let read = read.unwrap();
+            g.ctx.CopyResource(&read, from);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            g.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            for y in 0..h as usize {
+                got.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4));
+            }
+            g.ctx.Unmap(&read, 0);
+        }
+        drop(g);
+        drop(gpu);
+        LiquidGpu::close();
+        assert!(got == want);
     }
 }

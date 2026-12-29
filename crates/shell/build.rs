@@ -4,8 +4,8 @@ fn main() {
     let mut r = winresource::WindowsResource::new();
     r.set_icon("res/smooth.ico")
         .set_manifest_file("res/smooth.manifest")
-        .set("ProductName", "Smooth Light")
-        .set("FileDescription", "Smooth Light")
+        .set("ProductName", "Smooth")
+        .set("FileDescription", "Smooth")
         .set("CompanyName", "Smooth contributors")
         .set("OriginalFilename", "smooth.exe")
         .set("InternalName", "smooth")

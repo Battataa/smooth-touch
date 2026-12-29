@@ -44,6 +44,26 @@ fn main() {
                 println!("pins: {:#?}", apps::taskbar_pins());
                 println!("recent: {}", apps::recent(8).len());
             }
+            "steam" => {
+                let l = steam::library();
+                println!("{} games, status {:?}, running {:?}", l.games.len(), l.status, l.running);
+                for g in &l.games {
+                    println!(
+                        "{} favourite={} installed={} {:?} played {} for {} min in {:?} cover {:?} {:?}",
+                        g.name,
+                        g.favourite,
+                        g.installed,
+                        g.load,
+                        g.played,
+                        g.minutes,
+                        g.dir,
+                        steam::cover(&g.id, 450),
+                        steam::banner(&g.id, 460)
+                    );
+                }
+                steam::watch(show("changed"));
+                wait(std::env::var("WAIT").ok().and_then(|n| n.parse().ok()).unwrap_or(500));
+            }
             "icons" => {
                 for id in
                     apps::taskbar_pins().into_iter().map(|p| p.id).chain(apps::installed().into_iter().rev().take(std::env::var("ICONS").ok().and_then(|n| n.parse().ok()).unwrap_or(24)).map(|a| a.id))

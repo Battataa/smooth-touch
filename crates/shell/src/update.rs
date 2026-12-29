@@ -54,9 +54,6 @@ fn gh(args: &[&str]) -> Option<Vec<u8>> {
 }
 
 pub fn look(link: &Link) {
-    if !release::UPDATES {
-        return link.send(Msg::Release(Answer::Nothing));
-    }
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
@@ -73,9 +70,6 @@ pub fn look(link: &Link) {
 
 /// Fetch it and put it in place. When that has worked, this program only has to end.
 pub fn fetch(link: &Link, r: Release, trial: bool) {
-    if !release::UPDATES {
-        return;
-    }
     let link = link.clone();
     thread("update", move || {
         let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));
@@ -114,7 +108,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     };
     // A folder that belongs to administrators, for example.
     write().map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::EDITION, r.version)) {
+    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }

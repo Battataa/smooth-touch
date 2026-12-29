@@ -9,11 +9,15 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -330,6 +334,37 @@ pub fn sender_name(id: &str) -> String {
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
     own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
 }
+/// The part of a program that hears about clicks on its notifications, if it has one. Takes a while.
+pub(crate) fn listener(id: &str) -> Option<GUID> {
+    // Edge puts the page behind the name of its package.
+    let id = if id.starts_with("Microsoft.MicrosoftEdge.") && id.contains("!http") { "MSEdge" } else { id };
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    let class = |s: String| unsafe { CLSIDFromString(&HSTRING::from(format!("{{{}}}", s.trim_matches(['{', '}'])))).ok() };
+    if let Some(c) = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "CustomActivator")).and_then(class) {
+        return Some(c);
+    }
+    // An app from the Store says so in its manifest, any other in its shortcut.
+    if let Some(place) = item(id).ok().and_then(|i| i.cast::<IShellItem2>().ok()).map(|i| prop(&i, &PACKAGE_PLACE)).filter(|p| !p.is_empty()) {
+        return smooth_core::toast::listener(&std::fs::read_to_string(Path::new(&place).join("AppxManifest.xml")).ok()?).and_then(class);
+    }
+    let mut dirs: Vec<PathBuf> =
+        [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu].into_iter().filter_map(|f| unsafe { SHGetKnownFolderPath(f, KF_FLAG_DEFAULT, None).ok() }).map(|p| take(p).into()).collect();
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let path = f.path();
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                let i: Option<IShellItem2> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None).ok() };
+                let c = i.filter(|i| prop(i, &PKEY_AppUserModel_ID) == id).and_then(|i| unsafe { i.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID).ok() });
+                if c.is_some() {
+                    return c;
+                }
+            }
+        }
+    }
+    None
+}
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");
@@ -349,6 +384,37 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// File extensions that represent runnable apps or shortcuts suitable for pinning.
+pub fn is_pinnable_file(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    matches!(ext.to_ascii_lowercase().as_str(), "exe" | "lnk" | "url" | "bat" | "cmd" | "appref-ms" | "msc" | "com")
+}
+
+/// Turn a file dropped from File Explorer into a taskbar/Start pin ID.
+/// Matches against installed apps by target path so pinned apps keep their canonical icon,
+/// name, context menu, and running-window grouping; preserves `.lnk` files that carry arguments.
+pub fn resolve_pin(path: &str, apps: &[App]) -> Option<String> {
+    let p = Path::new(path);
+    if !p.exists() || p.is_dir() || !is_pinnable_file(path) {
+        return None;
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let by_target = |t: &str| apps.iter().find(|a| !a.target.is_empty() && a.target.eq_ignore_ascii_case(t)).map(|a| a.id.clone());
+    if ext == "lnk" {
+        let (target, args) = behind(path);
+        if args.is_empty() && !target.is_empty() {
+            if let Some(id) = by_target(&target) {
+                return Some(id);
+            }
+            if Path::new(&target).exists() && is_pinnable_file(&target) {
+                return Some(target);
+            }
+        }
+        return Some(path.to_string());
+    }
+    Some(by_target(path).unwrap_or_else(|| path.to_string()))
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
@@ -365,7 +431,7 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
-/// What is pinned to the Windows taskbar, in its order.
+/// What is pinned to the Windows taskbar, including any `.lnk` present in `User Pinned\TaskBar`.
 pub fn taskbar_pins() -> Vec<Shortcut> {
     let blob = reg_bytes(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites").unwrap_or_default();
     let mut out: Vec<Shortcut> = vec![];
@@ -380,6 +446,24 @@ pub fn taskbar_pins() -> Vec<Shortcut> {
             }
         }
         at += 5 + n;
+    }
+    // Also pick up shortcuts written directly to `User Pinned\TaskBar` before/without a Taskband flush.
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(roaming).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                    let s = p.to_string_lossy().into_owned();
+                    let (target, args) = behind(&s);
+                    let id = if args.is_empty() && !target.is_empty() { target.clone() } else { s.clone() };
+                    let known = out.iter().any(|o| o.id.eq_ignore_ascii_case(&id) || (!o.program.is_empty() && o.program.eq_ignore_ascii_case(&target)) || o.file.eq_ignore_ascii_case(&s));
+                    if !known && !id.is_empty() {
+                        out.push(Shortcut { id, program: if args.is_empty() { target } else { String::new() }, file: s });
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -458,16 +542,31 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     }
 }
 
-enum Source {
+/// Something Windows tells about when it changes.
+pub(crate) enum Source {
     Dir(HANDLE),
-    Reg(HKEY, HANDLE),
+    Reg(HKEY, HANDLE, REG_NOTIFY_FILTER),
 }
 impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
+    pub(crate) fn dir(path: &Path, subtree: bool) -> Option<Source> {
+        Source::folder(path, subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+    }
+    /// Also when a file right in the folder is written.
+    pub(crate) fn writes(path: &Path) -> Option<Source> {
+        Source::folder(path, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)
+    }
+    fn folder(path: &Path, subtree: bool, what: FILE_NOTIFY_CHANGE) -> Option<Source> {
+        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, what) }.ok()?;
         (!h.is_invalid()).then_some(Source::Dir(h))
     }
     fn reg(root: HKEY, path: &str) -> Option<Source> {
+        Source::key(root, path, REG_NOTIFY_CHANGE_NAME)
+    }
+    /// The values of a key.
+    pub(crate) fn values(root: HKEY, path: &str) -> Option<Source> {
+        Source::key(root, path, REG_NOTIFY_CHANGE_LAST_SET)
+    }
+    fn key(root: HKEY, path: &str, what: REG_NOTIFY_FILTER) -> Option<Source> {
         unsafe {
             let mut key = HKEY::default();
             RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY | KEY_READ, &mut key).ok().ok()?;
@@ -475,20 +574,20 @@ impl Source {
                 let _ = RegCloseKey(key);
                 return None;
             };
-            let s = Source::Reg(key, event);
+            let s = Source::Reg(key, event, what);
             s.arm().then_some(s)
         }
     }
     fn handle(&self) -> HANDLE {
         match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+            Source::Dir(h) | Source::Reg(_, h, _) => h,
         }
     }
     fn arm(&self) -> bool {
         unsafe {
             match *self {
                 Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+                Source::Reg(key, event, what) => RegNotifyChangeKeyValue(key, false, what, Some(event), true).is_ok(),
             }
         }
     }
@@ -500,7 +599,7 @@ impl Drop for Source {
                 Source::Dir(h) => {
                     let _ = FindCloseChangeNotification(h);
                 }
-                Source::Reg(key, event) => {
+                Source::Reg(key, event, _) => {
                     // Cancel any pending notification on the key before closing its event handle.
                     let _ = RegCloseKey(key);
                     let _ = CloseHandle(event);
@@ -517,7 +616,7 @@ fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
 
-fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
+pub(crate) fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
     while !sources.is_empty() {
         let mut handles: Vec<HANDLE> = sources.iter().map(Source::handle).collect();
         if let Some(s) = stop {
@@ -552,6 +651,147 @@ pub fn watch(post: Post<()>) {
             sources.extend(Source::reg(root, path));
         }
         wait_loop(sources, None, post);
+    });
+}
+
+/// Reports whenever Explorer pins or unpins apps on the Windows taskbar.
+pub fn watch_pins(post: Post<Vec<Shortcut>>) {
+    crate::util::thread("pins-watch", move || {
+        let mut sources = vec![];
+        sources.extend(Source::values(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"));
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            let dir = PathBuf::from(roaming).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+            if dir.is_dir() {
+                sources.extend(Source::dir(&dir, true));
+            }
+        }
+        wait_loop(
+            sources,
+            None,
+            std::sync::Arc::new(move |()| {
+                // Give Explorer a moment to finish updating both the `.lnk` and `Taskband\Favorites`.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                post(taskbar_pins());
+            }),
+        );
+    });
+}
+
+/// Read Windows 11 Start menu pins via `Export-StartLayout` (since `start2.bin` is encrypted).
+pub fn start_pins() -> Option<Vec<String>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let tmp = std::env::temp_dir().join(format!("smooth-start-layout-{}.json", std::process::id()));
+    let cmd = format!("Export-StartLayout -Path '{}' -ErrorAction Stop", tmp.to_string_lossy().replace('\'', "''"));
+    let ok = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let text = std::fs::read_to_string(&tmp).ok();
+    let _ = std::fs::remove_file(&tmp);
+    if !ok {
+        return None;
+    }
+    Some(parse_start_layout(&text?))
+}
+
+/// Extract pinned app IDs and expanded `.lnk` paths from `Export-StartLayout` JSON output.
+fn parse_start_layout(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in [r#""packagedAppId""#, r#""desktopAppLink""#] {
+        let mut rest = json;
+        while let Some(at) = rest.find(key) {
+            rest = &rest[at + key.len()..];
+            let Some(colon) = rest.find(':') else { break };
+            rest = rest[colon + 1..].trim_start();
+            if !rest.starts_with('"') {
+                continue;
+            }
+            let mut raw = String::new();
+            let mut chars = rest[1..].chars();
+            let mut esc = false;
+            for c in chars.by_ref() {
+                if esc {
+                    match c {
+                        '\\' => raw.push('\\'),
+                        '"' => raw.push('"'),
+                        'n' => raw.push('\n'),
+                        't' => raw.push('\t'),
+                        _ => raw.push(c),
+                    }
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    raw.push(c);
+                }
+            }
+            let val = if key == r#""desktopAppLink""# { expand_env(&raw) } else { raw };
+            if !val.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&val)) {
+                out.push(val);
+            }
+        }
+    }
+    out
+}
+
+fn expand_env(s: &str) -> String {
+    let mut buf = vec![0u16; 32_768];
+    let n = unsafe { ExpandEnvironmentStringsW(&HSTRING::from(s), Some(&mut buf)) } as usize;
+    if n > 0 && n <= buf.len() {
+        String::from_utf16_lossy(&buf[..n.saturating_sub(1)])
+    } else {
+        s.to_string()
+    }
+}
+
+/// Reports whenever Windows 11's Start menu pins (`start2.bin`) change.
+pub fn watch_start_pins(post: Post<Vec<String>>) {
+    crate::util::thread("start-pins-watch", move || {
+        // Send initial snapshot once on startup.
+        if let Some(pins) = start_pins() {
+            post(pins);
+        }
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let dir = PathBuf::from(local).join(r"Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\LocalState");
+        if !dir.is_dir() {
+            return;
+        }
+        let h = unsafe {
+            FindFirstChangeNotificationW(
+                &HSTRING::from(dir.as_os_str()),
+                false,
+                FILE_NOTIFY_CHANGE_FILE_NAME | windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_LAST_WRITE | windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_SIZE,
+            )
+        };
+        let Ok(h) = h else { return };
+        if h.is_invalid() {
+            return;
+        }
+        let src = Source::Dir(h);
+        let mut last_sig = std::fs::metadata(dir.join("start2.bin")).and_then(|m| m.modified()).ok();
+        loop {
+            let r = unsafe { WaitForMultipleObjects(&[src.handle()], false, INFINITE) };
+            if r != WAIT_OBJECT_0 {
+                break;
+            }
+            if !src.arm() {
+                break;
+            }
+            // Wait for StartMenuExperienceHost to finish flushing start2.bin.
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let sig = std::fs::metadata(dir.join("start2.bin")).and_then(|m| m.modified()).ok();
+            if sig == last_sig {
+                continue;
+            }
+            last_sig = sig;
+            if let Some(pins) = start_pins() {
+                post(pins);
+            }
+        }
     });
 }
 
@@ -620,5 +860,23 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+    #[test]
+    fn pinnable_file_extensions_are_filtered_cleanly() {
+        for ok in [r"C:\a\app.exe", r"C:\a\My App.LNK", r"C:\a\site.url", r"C:\a\run.bat", r"C:\a\run.cmd", r"C:\a\foo.msc"] {
+            assert!(is_pinnable_file(ok), "{ok}");
+        }
+        for bad in [r"C:\a\pic.png", r"C:\a\notes.txt", r"C:\a\doc.pdf", r"C:\a\folder"] {
+            assert!(!is_pinnable_file(bad), "{bad}");
+        }
+    }
+    #[test]
+    fn parses_export_start_layout_json() {
+        let json = r#"{"pinnedList":[{"packagedAppId":"Vendor.App_abc!App"},{"desktopAppLink":"%SystemRoot%\\System32\\notepad.exe"}]}"#;
+        let pins = parse_start_layout(json);
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0], "Vendor.App_abc!App");
+        assert!(pins[1].to_ascii_lowercase().ends_with("notepad.exe"));
+        assert!(!pins[1].contains('%'));
     }
 }

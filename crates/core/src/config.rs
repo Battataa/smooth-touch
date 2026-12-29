@@ -8,7 +8,7 @@ use std::path::Path;
 macro_rules! choice {
     ($(#[$m:meta])* $n:ident { $($v:ident),+ }) => {
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, std::hash::Hash, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
         pub enum $n { #[default] $($v),+ }
         impl $n { pub const ALL: &'static [$n] = &[$($n::$v),+]; }
@@ -147,10 +147,11 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Batteries,
     Tray,
     ShowDesktop,
     Custom,
-    /// There only while Steam downloads something.
+    /// The games, and what Steam downloads.
     Steam,
 }
 
@@ -168,11 +169,16 @@ impl Island {
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
+        Island::Batteries,
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
         Island::Steam,
     ];
+    /// Those that measure the computer.
+    pub fn measures(self) -> bool {
+        matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
+    }
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -190,6 +196,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
     /// User-defined JSON metric widgets; empty means no fetching at all.
@@ -210,6 +217,8 @@ pub struct General {
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
     pub clock: Clock,
+    /// Show seconds on the taskbar clock.
+    pub clock_seconds: bool,
     pub week_starts_monday: bool,
     pub welcomed: bool,
     /// Ask GitHub for new versions.
@@ -270,9 +279,15 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Islands that only the main screen shows.
     pub main_only: Vec<Island>,
+    /// The islands that measure the computer share one.
+    pub stats_together: bool,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// Only the start menu does that, above its button.
+    pub start_at_logo: bool,
     pub hide: Hide,
+    /// Darkens the empty space along the bar when a window is maximized (0.0 – 1.0).
+    pub maximized_shade: f32,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -285,6 +300,8 @@ pub struct Bar {
     /// A wireless mouse's battery beside the laptop's, asked of its
     /// dongle every few minutes. Nothing is shown when no mouse answers.
     pub mouse_battery: bool,
+    /// Show Wallpaper Engine projects inside the Wallpaper menu.
+    pub wallpaper_engine: bool,
     pub disk: DiskShows,
     pub rate: Rate,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -367,6 +384,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Play the Windows default notification sound on new notifications.
+    pub sound: bool,
     /// Show notifications in an animated island at the top of the screen.
     pub island: bool,
     pub island_size: IslandSize,
@@ -387,6 +406,23 @@ pub struct Games {
     /// Switch Liquid Glass to Blur and prune unused memory while a game or fullscreen app runs.
     pub blur_in_fullscreen: bool,
     pub exes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamCfg {
+    pub favourites_only: bool,
+    /// The island is there only while Steam downloads something.
+    pub only_downloads: bool,
+    /// A row of the games played last, below the others.
+    pub recent: bool,
+    /// The user's own status, next to the name.
+    pub status: bool,
+    /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
+    /// not in here comes last.
+    pub order: Vec<String>,
+    /// Games that are not shown, by their numbers.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -458,6 +494,7 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,
+            clock_seconds: false,
             week_starts_monday: true,
             welcomed: false,
             updates: true,
@@ -512,8 +549,11 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             main_only: vec![],
+            stats_together: false,
             floating_panels: false,
+            start_at_logo: false,
             hide: Hide::Never,
+            maximized_shade: 0.0,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -521,6 +561,7 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             mouse_battery: true,
+            wallpaper_engine: true,
             disk: DiskShows::Free,
             rate: Rate::Bytes,
             pins: None,
@@ -570,6 +611,7 @@ impl Default for Alerts {
             island_size: IslandSize::Auto,
             island_screen: IslandScreen::Main,
             island_speed: IslandSpeed::Smooth,
+            sound: false,
             codes: true,
             seconds: 6,
             agents: Agents::Off,
@@ -581,6 +623,11 @@ impl Default for Alerts {
 impl Default for Games {
     fn default() -> Self {
         Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
+    }
+}
+impl Default for SteamCfg {
+    fn default() -> Self {
+        Self { favourites_only: false, only_downloads: false, recent: true, status: true, order: vec![], hidden: vec![] }
     }
 }
 impl Default for Feeds {
@@ -648,6 +695,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
@@ -689,6 +737,7 @@ impl Config {
         self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 9.0);
         self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.maximized_shade = clamp(self.bar.maximized_shade, 0.0, 1.0, 0.0);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -757,6 +806,14 @@ mod tests {
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
+    fn steam_is_off_until_asked_for() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
+        c.bar.order.push(Island::Steam);
+        c.steam = SteamCfg { favourites_only: true, only_downloads: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
     fn languages_round_trip() {
         for lang in ["auto", "en", "pl", "ru"] {
             let c = Config::parse(&format!("[general]\nlanguage = \"{lang}\"\n"));
@@ -800,8 +857,9 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[bar]\nmaximized_shade = 2.5\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.accent.as_str(), c.bar.maximized_shade, c.alerts.seconds), (0.95, "", 1.0, 2));
+        assert_eq!(Config::parse("[bar]\nmaximized_shade = -0.5\n").bar.maximized_shade, 0.0);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
     #[test]

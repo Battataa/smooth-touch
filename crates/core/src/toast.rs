@@ -71,6 +71,32 @@ pub fn link(xml: &str) -> Option<String> {
     }
     attr(tag, "launch").filter(|l| is_link(l))
 }
+/// What the program that sent it wants to hear when it is clicked. `tag` is its name in the list of Windows. None if the
+/// click is not for the program at all.
+pub fn words(xml: &str, tag: &str) -> Option<String> {
+    let rest = &xml[xml.find("<toast")? + 6..];
+    let head = &rest[..end_of_tag(rest)?];
+    if attr(head, "activationType").is_some_and(|a| !["foreground", "background"].iter().any(|k| a.eq_ignore_ascii_case(k))) {
+        return None;
+    }
+    Some(match attr(head, "launch").filter(|l| !l.is_empty()) {
+        Some(l) => l,
+        // Programs made with Electron leave it out, Discord for one, and know their notifications by the tag.
+        None if !tag.is_empty() && !tag.contains(['&', '=']) => format!("type=click&tag={tag}"),
+        None => String::new(),
+    })
+}
+/// Who hears about clicks, by the manifest of a package.
+pub fn listener(manifest: &str) -> Option<String> {
+    let mut rest = manifest;
+    while let Some(i) = rest.find("ToastNotificationActivation") {
+        rest = &rest[i + 27..];
+        if let Some(c) = end_of_tag(rest).and_then(|e| attr(&rest[..e], "ToastActivatorCLSID")) {
+            return Some(c);
+        }
+    }
+    None
+}
 /// `ms-settings:…` or `https://…`, but no file and nothing that starts a program by its path.
 fn is_link(s: &str) -> bool {
     let Some((scheme, _)) = s.split_once(':') else { return false };
@@ -146,6 +172,25 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_click_is_told_in_the_words_of_the_program() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(words(r#"<toast launch="chat=5&amp;x=1"><visual/></toast>"#, "7"), some("chat=5&x=1"));
+        assert_eq!(words(r#"<toast activationType="Foreground" launch="a"/>"#, ""), some("a"));
+        // As Discord sends them.
+        assert_eq!(words("<toast><visual><binding/></visual></toast>", "0a-1b"), some("type=click&tag=0a-1b"));
+        assert_eq!(words("<toast launch=''/>", ""), some(""));
+        assert_eq!(words("<toast/>", "a&type=reply"), some(""));
+        assert_eq!(words(r#"<toast activationType="protocol" launch="file:a"/>"#, "7"), None);
+        assert_eq!(words("nothing", "7"), None);
+    }
+    #[test]
+    fn finds_who_listens_in_a_manifest() {
+        let m = r#"<desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="0A-1" /></desktop:Extension>"#;
+        assert_eq!(listener(m).as_deref(), Some("0A-1"));
+        assert_eq!(listener("<Package/>"), None);
+        assert_eq!(listener("<a:ToastNotificationActivation"), None);
+    }
     #[test]
     fn reads_the_words() {
         let xml = &r#"<toast launch="a>b"><visual><binding template="ToastGeneric"><text hint-maxLines="1"> Ola &amp; Jan </text><text/><text></text>

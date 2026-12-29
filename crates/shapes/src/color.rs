@@ -62,6 +62,36 @@ impl Color {
         let m = l - c / 2.0;
         Color { r: r + m, g: g + m, b: b + m, a: 1.0 }
     }
+    pub fn hsv(self) -> (f32, f32, f32) {
+        let (mx, mn) = (self.r.max(self.g).max(self.b), self.r.min(self.g).min(self.b));
+        let d = mx - mn;
+        if d < 1e-5 {
+            return (0.0, 0.0, mx);
+        }
+        let h = if mx == self.r {
+            ((self.g - self.b) / d).rem_euclid(6.0)
+        } else if mx == self.g {
+            (self.b - self.r) / d + 2.0
+        } else {
+            (self.r - self.g) / d + 4.0
+        };
+        (h * 60.0, (d / mx.max(1e-5)).min(1.0), mx)
+    }
+    pub fn from_hsv(h: f32, s: f32, v: f32) -> Color {
+        let c = v * s;
+        let hp = h.rem_euclid(360.0) / 60.0;
+        let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+        let (r, g, b) = match hp as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        Color { r: r + m, g: g + m, b: b + m, a: 1.0 }
+    }
     pub fn hex(self) -> String {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", q(self.r), q(self.g), q(self.b))

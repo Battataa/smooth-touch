@@ -350,6 +350,13 @@ pub fn long_date(d: crate::date::Date) -> String {
 pub fn span(secs: i64) -> String {
     duration_units(crate::date::span(secs))
 }
+/// `186 h`, and below ten hours `4 h 13 min`: how long something took altogether.
+pub fn hours(minutes: u64) -> String {
+    if minutes < 600 {
+        return span(minutes as i64 * 60);
+    }
+    duration_units(format!("{}h", minutes / 60))
+}
 pub fn exact(secs: i64) -> String {
     duration_units(crate::date::exact(secs))
 }

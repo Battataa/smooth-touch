@@ -65,7 +65,7 @@ pub enum Ev {
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
-    Drop(isize, Vec<String>, Option<String>),
+    Drop(isize, (i32, i32), Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
 }
@@ -264,6 +264,29 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+            WM_DROPFILES => {
+                use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+                let drop = HDROP(w.0 as _);
+                let mut pt = POINT::default();
+                let _ = DragQueryPoint(drop, &mut pt);
+                let _ = ClientToScreen(h, &mut pt);
+                let count = DragQueryFileW(drop, u32::MAX, None);
+                let mut files = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let len = DragQueryFileW(drop, i, None);
+                    if len > 0 {
+                        let mut buf = vec![0u16; len as usize + 1];
+                        let n = DragQueryFileW(drop, i, Some(&mut buf));
+                        if n > 0 {
+                            files.push(String::from_utf16_lossy(&buf[..n as usize]));
+                        }
+                    }
+                }
+                DragFinish(drop);
+                if !files.is_empty() {
+                    push(Ev::Drop(me, (pt.x, pt.y), files, None));
+                }
+            }
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
@@ -373,6 +396,13 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         }
         // Allow Explorer's AppBar notifications (`ABN_FULLSCREENAPP`, `ABN_POSCHANGED`) when Smooth runs elevated.
         let _ = ChangeWindowMessageFilterEx(show, STRIP, MSGFLT_ALLOW, None);
+        // Allow unelevated File Explorer drag-and-drop onto Smooth's bar/panels via WM_DROPFILES across UIPI.
+        use windows::Win32::UI::Shell::DragAcceptFiles;
+        const WM_COPYGLOBALDATA: u32 = 0x0049;
+        DragAcceptFiles(input, true);
+        for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+            let _ = ChangeWindowMessageFilterEx(input, msg, MSGFLT_ALLOW, None);
+        }
         Ok((id(show), id(input)))
     }
 }

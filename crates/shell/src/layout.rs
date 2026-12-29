@@ -22,7 +22,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let here = |i: &&Island| st.on_screen(**i, ctx.monitor) || grown.is_some_and(|g| g.0 == **i);
     let mut items: Vec<_> = order.iter().filter(here).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Steam) || i.w > 0.0);
+    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Steam) || i.w > 0.0 || grown.is_some_and(|g| g.0 == i.kind));
     // The apps take what the others leave.
     let apps = items.iter().any(|i| i.kind == Island::Apps);
     let n = if apps { st.tasks_on(ctx.monitor).len() } else { 0 };
@@ -81,7 +81,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 
 /// The strip of a panel at `r` in which the buttons of its island stay.
 pub fn strip(r: Rect, edge: Edge) -> Rect {
-    rect(0.0, if edge == Edge::Bottom { r.h - bar::H } else { 0.0 }, r.w, bar::H)
+    rect(0.0, if edge == Edge::Bottom { r.h - bar::H - bar::LIFT } else { bar::LIFT }, r.w, bar::H)
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -137,20 +137,40 @@ mod tests {
                 st.cfg.bar.edge = edge;
                 st.cfg.bar.order = if before { vec![Island::Status, Island::Pill, Island::Apps] } else { vec![Island::Apps, Island::Pill, Island::Status] };
                 let was = status(islands(&st, &sh, &mut ctx, None));
-                for what in [What::Home, What::Weather, What::Quick(Quick::Main)] {
+                for what in [What::Home, What::Calendar, What::Weather, What::Quick(Quick::Main), What::Quick(Quick::Sound)] {
                     let size = crate::views::grown(&st, &sh, ctx, Island::Status, &what);
                     let r = status(islands(&st, &sh, &mut ctx, Some((Island::Status, size))));
                     let row = strip(r, edge);
-                    assert_eq!((r.y + row.y, row.w, row.h), (was.y, r.w, was.h), "{what:?} {edge:?} {before}");
-                    // From end to end, as far from both as before.
-                    let all = bar::buttons(&st, &sh, ctx);
-                    let x = |i: usize| all[i].x + (r.w - was.w) * bar::spread(i, all.len());
+                    let up = if edge == Edge::Bottom { -bar::LIFT } else { bar::LIFT };
+                    assert_eq!((r.y + row.y, row.w, row.h), (was.y + up, r.w, was.h), "{what:?} {edge:?} {before}");
+                    // Together in the middle, as far from both ends.
+                    let all = bar::buttons(&st, &sh, ctx, Island::Status, None);
+                    let x = |i: usize| all[i].x + (r.w - was.w) / 2.0;
                     let last = all.len() - 1;
-                    assert_eq!(x(0), all[0].x);
-                    assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0);
+                    assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0 && x(0) >= bar::LIFT);
                     assert!((0..last).all(|i| x(i) + all[i].w <= x(i + 1)));
                 }
             }
+        }
+    }
+    #[test]
+    fn stats_in_one_pill_take_less_room_and_open_as_wide() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let all = [Island::Disk, Island::Gpu, Island::Memory, Island::Cpu, Island::Network];
+        st.cfg.bar.order = [&[Island::Status, Island::Pill, Island::Apps][..], &all].concat();
+        let wide = |v: &[(Island, Rect)]| v.iter().map(|p| p.1.w).sum::<f32>();
+        let apart = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.stats_together = true;
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert_eq!((v.len(), v[3].0), (4, Island::Disk));
+        assert!(wide(&v) < wide(&apart));
+        assert_eq!(bar::buttons(&st, &sh, ctx, Island::Disk, None).len(), all.len());
+        for i in all {
+            let size = crate::views::grown(&st, &sh, ctx, Island::Disk, &What::Widget(i));
+            assert_eq!(size.0, crate::views::PANEL.max(v[3].1.w + bar::LIFT * 2.0), "{i:?}");
+            let on = bar::buttons(&st, &sh, ctx, Island::Disk, Some(&What::Widget(i)));
+            assert_eq!(on.iter().position(|b| b.open), all.iter().position(|a| *a == i));
         }
     }
     #[test]
@@ -290,6 +310,20 @@ mod tests {
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+        }
+    }
+    #[test]
+    fn system_menu_fits_small_screens() {
+        use crate::state::{Menu, What};
+        let sh = shared();
+        let (mut ctx, mut st) = screen(800.0, 600.0);
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            let apps = islands(&st, &sh, &mut ctx, None).into_iter().find(|i| i.0 == Island::Apps).unwrap().1;
+            let size = crate::views::size(&st, &sh, ctx, &What::Menu(Menu::System));
+            let menu = at(&st, ctx, apps.x + bar::SLOT / 2.0, apps.cy(), size);
+            assert!(menu.x >= MARGIN && menu.right() <= ctx.w - MARGIN && menu.y >= MARGIN && menu.bottom() <= ctx.h - MARGIN);
+            assert!(menu.y >= apps.bottom() || menu.bottom() <= apps.y);
         }
     }
     #[test]

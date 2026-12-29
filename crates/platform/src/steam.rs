@@ -1,152 +1,215 @@
-//! Follows a download of Steam by the files it writes. Only reads.
-use crate::apps::steam_libs;
-use crate::image::Pixels;
-use smooth_core::steam::{Log, Meter, Progress, Weights, ENTRY};
-use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+//! The Steam library, read from the files Steam keeps on this computer. Nothing is asked of Steam or the network.
+use crate::apps::{steam_libs, wait_loop, Source};
+use crate::image::{self, Pixels};
+use crate::util::{reg_keys, reg_text, reg_u32};
+use crate::Post;
+use smooth_core::steam::{self, Library, Status};
+use std::path::{Component, Path, PathBuf};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
-/// Nothing written for so long: Steam has gone without a word.
-const SILENT: Duration = Duration::from_secs(180);
+const KEY: &str = r"Software\Valve\Steam";
+const PROCESS: &str = r"Software\Valve\Steam\ActiveProcess";
 
-pub struct Watch {
-    file: PathBuf,
-    at: u64,
-    log: Log,
-    meter: Meter,
-    begun: Instant,
-    /// What is known of the download that is running.
-    of: u32,
-    lib: Option<PathBuf>,
-    name: String,
-    picture: Option<Arc<Pixels>>,
-    depots: HashMap<(u32, u64), Arrivals>,
+fn root() -> Option<PathBuf> {
+    reg_text(HKEY_CURRENT_USER, KEY, "SteamPath").filter(|p| !p.is_empty()).map(|p| PathBuf::from(p.replace('/', "\\")))
 }
-/// The pieces of a depot.
-struct Arrivals {
-    weights: Option<Weights>,
-    /// How far its list is read, and what that came to.
-    at: u64,
-    bytes: Option<u64>,
+/// The account that is signed in, 0 for nobody.
+fn signed_in() -> u32 {
+    let of = |name| reg_u32(HKEY_CURRENT_USER, PROCESS, name).unwrap_or(0);
+    if of("pid") == 0 {
+        0
+    } else {
+        of("ActiveUser")
+    }
 }
-impl Arrivals {
-    /// Read what has been added to the list.
-    fn read(&mut self, list: &Path) -> Option<SystemTime> {
-        let Ok(mut f) = File::open(list) else {
-            (self.at, self.bytes) = (0, None);
-            return None;
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path())
+}
+fn cloud(user: &Path) -> PathBuf {
+    user.join(r"config\cloudstorage")
+}
+const COLLECTIONS: &str = "cloud-storage-namespace-1.json";
+/// The folder of the account that is signed in, or of the one that was here last.
+fn user(root: &Path, account: u32) -> Option<PathBuf> {
+    let all = root.join("userdata");
+    let own = all.join(account.to_string());
+    if account != 0 && own.is_dir() {
+        return Some(own);
+    }
+    entries(&all).filter_map(|p| Some((cloud(&p).join(COLLECTIONS).metadata().ok()?.modified().ok()?, p))).max().map(|p| p.1)
+}
+
+/// Slow; for a worker thread.
+pub fn library() -> Library {
+    let mut l = root().map_or(Library::default(), |r| read(&r, &steam_libs(), signed_in()));
+    l.running = running();
+    l
+}
+/// What Steam says is running. After a crash of Steam that may be wrong, so it only counts while Steam is there.
+fn running() -> Vec<String> {
+    if reg_u32(HKEY_CURRENT_USER, PROCESS, "pid").unwrap_or(0) == 0 {
+        return vec![];
+    }
+    let apps = format!(r"{KEY}\Apps");
+    let mut v = reg_keys(HKEY_CURRENT_USER, &apps);
+    v.retain(|id| reg_u32(HKEY_CURRENT_USER, &format!(r"{apps}\{id}"), "Running") == Some(1));
+    v.extend(reg_u32(HKEY_CURRENT_USER, KEY, "RunningAppID").filter(|id| *id != 0).map(|id| id.to_string()));
+    v.sort();
+    v.dedup();
+    v
+}
+/// Whether there is anything of a download: its folder, or the lists of what has arrived.
+fn begun(downloading: &Path, id: &str) -> bool {
+    let list = format!("state_{id}_");
+    downloading.join(id).is_dir() || entries(downloading).any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&list)))
+}
+fn read(root: &Path, libs: &[PathBuf], account: u32) -> Library {
+    let exe = root.join("steam.exe");
+    if !exe.is_file() {
+        return Library::default();
+    }
+    let user = user(root, account);
+    let liked = user.as_ref().and_then(|u| std::fs::read_to_string(cloud(u).join(COLLECTIONS)).ok()).map(|t| steam::favourites(&t)).unwrap_or_default();
+    let mut games: Vec<steam::Game> = vec![];
+    for f in libs.iter().flat_map(|l| entries(&l.join("steamapps"))) {
+        if !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("appmanifest_")) || f.extension().is_none_or(|e| e != "acf") {
+            continue;
+        }
+        let Some(mut g) = std::fs::read_to_string(&f).ok().and_then(|t| steam::game(&t)) else { continue };
+        // Of an installation that was called off Steam leaves the manifest, and that still says it is paused.
+        if !g.installed && g.load.is_some_and(|l| l.step == steam::Step::Paused) && !begun(&f.with_file_name("downloading"), &g.id) {
+            continue;
+        }
+        g.favourite = liked.contains(&g.id);
+        // The manifest names the folder only; it must not lead anywhere else.
+        let plain = Path::new(&g.dir).components().eq([Component::Normal(g.dir.as_ref())]);
+        let dir = f.with_file_name("common").join(&g.dir);
+        g.dir = if plain && dir.is_dir() { dir.to_string_lossy().replace('/', "\\") } else { String::new() };
+        if !games.iter().any(|o| o.id == g.id) {
+            games.push(g);
+        }
+    }
+    for mut g in user.as_ref().and_then(|u| std::fs::read(u.join(r"config\shortcuts.vdf")).ok()).map(|f| steam::shortcuts(&f)).unwrap_or_default() {
+        g.favourite = liked.contains(&steam::Game::art(&g.id)) || liked.contains(&g.id);
+        if !Path::new(&g.dir).is_dir() {
+            g.dir.clear();
+        }
+        games.push(g);
+    }
+    let config = user.as_ref().and_then(|u| std::fs::read_to_string(u.join(r"config\localconfig.vdf")).ok()).unwrap_or_default();
+    let minutes = steam::minutes(&config);
+    for g in &mut games {
+        g.minutes = minutes.get(&steam::Game::art(&g.id)).copied().unwrap_or(0);
+    }
+    // The order of a folder means nothing, and must not look like a change.
+    games.sort_by(|a, b| a.id.cmp(&b.id));
+    let status = match (account, &user) {
+        (0, _) | (_, None) => Some(Status::Offline),
+        _ => steam::status(&config, account),
+    };
+    Library { exe: exe.to_string_lossy().into_owned(), games, status, running: vec![] }
+}
+
+/// The upright cover of a game: the user's own, or the one Steam keeps for its library.
+pub fn cover(id: &str, px: u32) -> Option<Pixels> {
+    find_cover(&root()?, signed_in(), id, false).and_then(|p| image::load(&p.to_string_lossy(), px).ok())
+}
+/// The same, but wide.
+pub fn banner(id: &str, px: u32) -> Option<Pixels> {
+    find_cover(&root()?, signed_in(), id, true).and_then(|p| image::load(&p.to_string_lossy(), px).ok())
+}
+fn find_cover(root: &Path, account: u32, id: &str, wide: bool) -> Option<PathBuf> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let id = &steam::Game::art(id);
+    if let Some(u) = user(root, account) {
+        let up = if wide { "" } else { "p" };
+        let own = ["png", "jpg", "jpeg"].iter().map(|e| u.join(format!(r"config\grid\{id}{up}.{e}"))).find(|p| p.is_file());
+        if own.is_some() {
+            return own;
+        }
+    }
+    let cache = root.join(r"appcache\librarycache");
+    // Newer Steam keeps each picture in a folder named after its contents; older ones stay behind.
+    let dir = cache.join(id);
+    let all = entries(&dir).flat_map(|p| if p.is_dir() { entries(&p).collect() } else { vec![p] });
+    let rank = |p: &PathBuf| if wide { steam::banner(&p.file_name()?.to_string_lossy()) } else { steam::cover(&p.file_name()?.to_string_lossy()) };
+    let age = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok().map(std::cmp::Reverse);
+    let best = all.filter_map(|p| Some((rank(&p)?, age(&p)?, p))).min().map(|b| b.2);
+    best.or_else(|| Some(cache.join(format!("{id}_{}.jpg", if wide { "header" } else { "library_600x900" }))).filter(|p| p.is_file()))
+}
+
+/// Reports whenever Steam has written down something that matters here; sleeps in between.
+pub fn watch(post: Post<()>) {
+    crate::util::thread("steam-watch", move || {
+        let Some(root) = root() else { return };
+        // Downloads and their progress are in the manifests, which Steam writes again as it goes.
+        let mut sources: Vec<Source> = steam_libs().iter().filter_map(|l| Source::writes(&l.join("steamapps"))).take(16).collect();
+        // What is called off goes from here a while after its manifest was written.
+        sources.extend(steam_libs().iter().filter_map(|l| Source::dir(&l.join(r"steamapps\downloading"), false)).take(16));
+        if let Some(u) = user(&root, signed_in()) {
+            sources.extend([Source::writes(&u.join("config")), Source::writes(&cloud(&u))].into_iter().flatten());
+        }
+        // Whether Steam runs, who is signed in, and which game was started last.
+        sources.extend(Source::values(HKEY_CURRENT_USER, KEY));
+        sources.extend(Source::values(HKEY_CURRENT_USER, PROCESS));
+        wait_loop(sources, None, post);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_a_library_from_its_files() {
+        let root = std::env::temp_dir().join(format!("smooth-steam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |p: &str, t: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
         };
-        let m = f.metadata().ok()?;
-        if m.len() < self.at {
-            self.at = 0;
-        }
-        if self.at == 0 {
-            (self.at, self.bytes) = (ENTRY, Some(0));
-        }
-        let fresh = m.len().saturating_sub(self.at) / ENTRY * ENTRY;
-        let mut b = vec![];
-        f.seek(SeekFrom::Start(self.at)).ok()?;
-        f.take(fresh).read_to_end(&mut b).ok()?;
-        let fresh = b.len() as u64 / ENTRY;
-        self.at += fresh * ENTRY;
-        let came = self.weights.as_ref().map_or(fresh * 900_000, |w| w.arrived(&b));
-        self.bytes = self.bytes.map(|n| n + came);
-        m.modified().ok()
-    }
-}
-impl Watch {
-    /// None without Steam.
-    pub fn new() -> Option<Watch> {
-        let root = steam_libs().into_iter().next()?;
-        let file = root.join("logs").join("content_log.txt");
-        Some(Watch { file, at: 0, log: Log::default(), meter: Meter::default(), begun: Instant::now(), of: 0, lib: None, name: String::new(), picture: None, depots: HashMap::new() })
-    }
-    /// The wide picture of the game that is downloading, as Steam keeps it for its library.
-    pub fn picture(&self) -> Option<Arc<Pixels>> {
-        self.picture.clone()
-    }
-    /// Read what has been added to the log.
-    fn read(&mut self) -> Option<SystemTime> {
-        let mut f = File::open(&self.file).ok()?;
-        let m = f.metadata().ok()?;
-        if m.len() < self.at {
-            // It has begun another one.
-            self.at = 0;
-        }
-        if m.len() > self.at {
-            f.seek(SeekFrom::Start(self.at)).ok()?;
-            let mut r = BufReader::with_capacity(64 << 10, f);
-            let mut line = vec![];
-            while let Ok(n) = r.read_until(b'\n', &mut line) {
-                if line.last() != Some(&b'\n') {
-                    // Nothing more, or the rest is yet to be written.
-                    break;
-                }
-                self.at += n as u64;
-                self.log.line(&String::from_utf8_lossy(&line));
-                line.clear();
-            }
-        }
-        m.modified().ok()
-    }
-    pub fn look(&mut self) -> Option<Progress> {
-        let mut heard = self.read()?;
-        if !self.log.running && !self.log.paused || !awake() {
-            self.depots.clear();
-            return None;
-        }
-        if self.of != self.log.start {
-            self.depots.clear();
-            let manifest = format!("steamapps/appmanifest_{}.acf", self.log.app);
-            let found = steam_libs().into_iter().find_map(|l| Some((std::fs::read_to_string(l.join(&manifest)).ok()?, l)));
-            let (text, lib) = found?;
-            self.of = self.log.start;
-            self.picture = None;
-            self.name = smooth_core::feeds::vdf(&text, "name").first().map_or(String::new(), |n| n.to_string());
-            self.lib = Some(lib);
-        }
-        let lib = self.lib.as_ref()?;
-        let root = self.file.parent()?.parent()?;
-        for d in &self.log.depots {
-            let a = self.depots.entry((d.id, d.manifest)).or_insert_with(|| Arrivals {
-                weights: std::fs::read(root.join(format!("depotcache/{}_{}.manifest", d.id, d.manifest))).ok().and_then(|m| Weights::read(&m)),
-                at: 0,
-                bytes: None,
-            });
-            if let Some(t) = a.read(&lib.join(format!("steamapps/downloading/state_{}_{}.patch", self.log.app, d.id))) {
-                heard = heard.max(t);
-            }
-        }
-        if self.picture.is_none() {
-            self.picture = banner(&root.join(format!("appcache/librarycache/{}", self.log.app))).and_then(|f| crate::image::load(&f.to_string_lossy(), 460).ok()).map(Arc::new);
-        }
-        if !self.log.paused && SystemTime::now().duration_since(heard).is_ok_and(|t| t > SILENT) {
-            return None;
-        }
-        let depots = &self.depots;
-        let arrived = |id: u32| depots.iter().find(|(k, _)| k.0 == id).and_then(|(_, a)| a.bytes);
-        let whole = |d: &smooth_core::steam::Depot| depots.get(&(d.id, d.manifest)).and_then(|a| a.weights.as_ref()).map(|w| w.bytes);
-        let p = self.meter.step(&self.log, self.begun.elapsed().as_secs_f64(), arrived, whole);
-        Some(Progress { name: self.name.clone(), ..p })
-    }
-}
+        let libs = [root.clone(), root.join("other")];
+        assert_eq!(read(&root, &libs, 5), Library::default(), "no Steam here");
+        put("steam.exe", "");
+        let manifest = |id: u32, flags: u32| format!("\"appid\" \"{id}\"\n\"name\" \"Game {id}\"\n\"StateFlags\" \"{flags}\"\n\"BytesToDownload\" \"100\"\n\"BytesDownloaded\" \"40\"\n");
+        put(r"steamapps\appmanifest_20.acf", &(manifest(20, 4) + "\"installdir\" \"Twenty\"\n"));
+        put(r"steamapps\common\Twenty\a.exe", "");
+        put(r"steamapps\appmanifest_30.acf.tmp", &manifest(30, 4));
+        put(r"other\steamapps\appmanifest_10.acf", &manifest(10, 1026));
+        put(r"userdata\5\config\cloudstorage\cloud-storage-namespace-1.json", r#"[["user-collections.favorite",{"key":"user-collections.favorite","value":"{\"added\":[20]}"}]]"#);
+        put(r"userdata\5\config\localconfig.vdf", r#""FriendStoreLocalPrefs_5" "{\"ePersonaState\":1}""#);
+        let l = read(&root, &libs, 5);
+        assert_eq!(l.games.iter().map(|g| (g.id.as_str(), g.installed, g.favourite, g.load.map(|l| l.part))).collect::<Vec<_>>(), [("10", false, false, Some(0.4)), ("20", true, true, None)]);
+        assert_eq!(l.status, Some(Status::Online));
+        assert_eq!((l.games[0].dir.as_str(), l.games[1].dir.clone()), ("", root.join(r"steamapps\common\Twenty").to_string_lossy().into_owned()));
+        // One that is paused has its files; without them it was called off.
+        put(r"steamapps\appmanifest_40.acf", &manifest(40, 514));
+        let there = || read(&root, &libs, 5).games.iter().any(|g| g.id == "40");
+        assert!(!there());
+        put(r"steamapps\downloading\state_400_401.patch", "");
+        assert!(!there(), "that is another game");
+        put(r"steamapps\downloading\state_40_41.patch", "");
+        assert!(there());
+        std::fs::remove_file(root.join(r"steamapps\downloading\state_40_41.patch")).unwrap();
+        put(r"steamapps\downloading\40\a.bin", "");
+        assert!(there());
+        std::fs::remove_file(root.join(r"steamapps\appmanifest_40.acf")).unwrap();
+        // Without Steam running the favourites are still known.
+        let l = read(&root, &libs, 0);
+        assert!(l.games[1].favourite && l.status == Some(Status::Offline));
 
-/// The file is in the folder of the game or in one below it.
-fn banner(dir: &Path) -> Option<PathBuf> {
-    let mut dirs = vec![dir.to_path_buf()];
-    dirs.extend(std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-    ["library_header.jpg", "header.jpg"].iter().find_map(|n| dirs.iter().map(|d| d.join(n)).find(|f| f.is_file()))
-}
-
-/// Whether Steam is there. It takes its number back when it closes.
-fn awake() -> bool {
-    crate::util::reg_u32(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid").is_some_and(|p| p != 0)
-}
-/// Hold all downloads, or let them go on, as the button in Steam does. A Steam that is running takes the word from a second one.
-pub fn hold(on: bool) {
-    let Some(root) = steam_libs().into_iter().next().filter(|_| awake()) else { return };
-    let _ = std::process::Command::new(root.join("steam.exe")).args(["+app_download_enable", if on { "0" } else { "1" }]).spawn();
+        assert_eq!(find_cover(&root, 5, "20", false), None);
+        let named = |p: Option<PathBuf>| p.map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        put(r"appcache\librarycache\20\header.jpg", "");
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("header.jpg"));
+        put(r"appcache\librarycache\20\0a1b\library_capsule.jpg", "");
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("library_capsule.jpg"));
+        put(r"userdata\5\config\grid\20p.png", "");
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("20p.png"));
+        assert_eq!(named(find_cover(&root, 5, "20", true)).as_deref(), Some("header.jpg"));
+        assert_eq!(find_cover(&root, 5, r"..\20", false), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

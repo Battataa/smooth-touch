@@ -78,6 +78,47 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Game(id) => {
+            let Some(game) = st.steam.games.iter().find(|x| x.id == *id) else { return vec![] };
+            let app = super::steam::app(id);
+            let [_, pins, _] = search::with_app(st, &app);
+            let mut v = vec![if st.playing.contains(id) {
+                i(g::PLAY, tr("Back to the game"), Act::Game(id.clone()))
+            } else if game.installed {
+                i(g::PLAY, tr("Start the game"), Act::Launch(app))
+            } else {
+                i(g::DOWNLOAD, tr("Downloads"), Act::Url(super::steam::DOWNLOADS.into()))
+            }];
+            // Steam knows little about what comes from elsewhere, and Start knows it by another name.
+            let own = game.added.is_none();
+            if own {
+                v.push(i(g::GLOBE, tr("Store page"), Act::Url(format!("steam://store/{id}"))));
+            }
+            if !game.dir.is_empty() {
+                v.push(i(g::FOLDER, tr("Game files"), Act::Url(game.dir.clone())));
+            }
+            if own {
+                v.push(i(g::SETTINGS, tr("Properties in Steam"), Act::Url(format!("steam://gameproperties/{id}"))));
+                v.push(None);
+                v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            }
+            v.push(None);
+            let k = id.clone();
+            v.push(i(g::HIDE, tr("Hide from this panel"), Act::Set(std::rc::Rc::new(move |c| c.steam.hidden.push(k.clone())))));
+            if own {
+                // Steam asks by itself.
+                v.push(bad(g::DELETE, tr("Uninstall…"), Act::Url(format!("steam://uninstall/{id}"))));
+            }
+            v
+        }
+        Menu::Status => {
+            use smooth_core::steam::Status;
+            let now = super::steam::status(st);
+            let mut v: Vec<_> =
+                [Status::Online, Status::Away, Status::Invisible, Status::Offline].map(|s| i(if now == Some(s) { g::CHECK } else { NONE }, super::steam::status_name(s), Act::SteamStatus(s))).into();
+            v.extend([None, i(g::PERSON, tr("Friends"), Act::Url(super::steam::FRIENDS.into()))]);
+            v
+        }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
@@ -112,6 +153,31 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
+        }
+        Menu::System => {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let tool = |name| Act::Url(format!(r"{root}\System32\{name}"));
+            vec![
+                i(g::APPS, "Installed apps", Act::Url("ms-settings:appsfeatures".into())),
+                i(g::BOLT, tr("Power settings"), Act::Url("ms-settings:powersleep".into())),
+                i(g::TEXT, "Event Viewer", tool("eventvwr.msc")),
+                i(g::INFO, "System", Act::Url("ms-settings:about".into())),
+                i(g::CPU, "Device Manager", tool("devmgmt.msc")),
+                i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
+                i(g::DISK, "Disk Management", tool("diskmgmt.msc")),
+                i(g::SCREEN, "Computer Management", tool("compmgmt.msc")),
+                i(g::CODE, "Terminal", Act::Terminal(false)),
+                i(g::SHIELD, "Terminal (Admin)", Act::Terminal(true)),
+                None,
+                i(g::SPEED, "Task Manager", tool("taskmgr.exe")),
+                i(g::SETTINGS, "Windows settings", Act::Url("ms-settings:".into())),
+                i(g::FOLDER, "File Explorer", Act::Url(format!(r"{root}\explorer.exe"))),
+                i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
+                i(g::WINDOW, "Run", Act::RunDialog),
+                None,
+                i(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
+                i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
+            ]
         }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
@@ -165,23 +231,32 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
+fn row_height(ctx: Ctx, items: &[Option<Item>]) -> f32 {
+    let count = items.iter().flatten().count().max(1) as f32;
+    let room = ctx.h - crate::layout::STRIP - 26.0 - (items.len() as f32 - count) * GAP;
+    (room / count).floor().clamp(20.0, ROW)
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    let row = row_height(ctx, &v);
+    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { row } else { GAP }).sum::<f32>() + 14.0)
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
     let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, ui.ctx.monitor, m) {
+    let items = items(ui.st, ui.ctx.monitor, m);
+    let row = row_height(ui.ctx, &items);
+    for i in items {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
             continue;
         };
-        let r = a.cut_top(ROW);
+        let r = a.cut_top(row);
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;

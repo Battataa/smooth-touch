@@ -2,12 +2,14 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
-use smooth_core::toast::{face, lines, link, Face};
-use std::collections::HashSet;
+use smooth_core::store;
+use smooth_core::toast::{face, lines, link, words, Face};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
@@ -25,6 +27,8 @@ pub struct Note {
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
+    /// What to tell the program that sent it when it is clicked, if that is known.
+    pub words: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -81,10 +85,10 @@ fn read(known: &[Note]) -> Option<Vec<Note>> {
 }
 fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
     // One that has run out stays there for a while. Some are only good until Windows starts anew.
-    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
+    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END, coalesce(n.Tag, '') FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
     let mut out = vec![];
     for row in db.rows(ALL, (now + EPOCH) * SECOND)? {
-        let [id, xml, sender, at, boot] = <[String; 5]>::try_from(row).ok()?;
+        let [id, xml, sender, at, boot, tag] = <[String; 6]>::try_from(row).ok()?;
         // The clock may have been set a little since then.
         if boot.parse::<i64>().is_ok_and(|b| b != 0 && b.saturating_add(300 * SECOND) < booted) {
             continue;
@@ -100,6 +104,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
             at: at.parse::<i64>().unwrap_or(0) / SECOND - EPOCH,
             face: face(&xml),
             link: link(&xml),
+            words: words(&xml, &tag),
         });
     }
     Some(out)
@@ -127,15 +132,27 @@ fn ask(n: &UserNotification) -> Result<Note> {
         at: n.CreationTime()?.UniversalTime / SECOND - EPOCH,
         face: None,
         link: None,
+        words: None,
     })
 }
 
 /// Removing or clearing a notification through the listener does not always take: Windows keeps handing
 /// the same ones back, so they would reappear. We remember the ids the user got rid of and leave them out
-/// until Windows drops them for good. `present` are the ids it lists now.
-fn still_gone(gone: &mut HashSet<u32>, present: &[u32]) {
-    // Once Windows forgets one, so do we, so a later notification may reuse its id.
-    gone.retain(|id| present.contains(id));
+/// until Windows drops them for good. That may take days, so they are written down with the time they came at.
+type Gone = BTreeMap<u32, i64>;
+fn gone_file() -> PathBuf {
+    crate::util::data_dir().join("cleared.json")
+}
+/// Whether this is one of them, and not a later one that was given the same number.
+fn is_gone(gone: &Gone, id: u32, at: i64) -> bool {
+    gone.get(&id).is_some_and(|g| (g - at).abs() < 120)
+}
+/// Once Windows forgets one, so do we. `present` is what it lists now. Nothing at all may also mean that its list is
+/// just being written anew.
+fn still_gone(gone: &mut Gone, present: &[(u32, i64)]) {
+    if !present.is_empty() {
+        gone.retain(|id, at| present.iter().any(|p| p.0 == *id && (p.1 - *at).abs() < 120));
+    }
 }
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
@@ -153,7 +170,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let (mut late, mut asks): (Option<Instant>, _) = (None, Asks::default());
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
-        let mut gone: HashSet<u32> = HashSet::new();
+        let mut gone: Gone = store::load(&gone_file());
+        let mut written = gone.clone();
         let (mut looks, mut before) = (Looks::default(), Instant::now());
         let mut hurry: Option<Instant> = None;
         loop {
@@ -162,12 +180,13 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             match rx.recv_timeout(if hurry.is_some_and(|t| t > Instant::now()) { Duration::from_millis(80) } else { TURN }) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
-                    gone.insert(id);
+                    let at = last.iter().find(|n| n.id == id).map_or_else(crate::util::now, |n| n.at);
+                    gone.entry(id).or_insert(at);
                     looks.again();
                 }
                 Ok(Cmd::Clear) => {
                     let _ = l.ClearNotifications();
-                    gone.extend(last.iter().map(|n| n.id));
+                    gone.extend(last.iter().map(|n| (n.id, n.at)));
                     looks.again();
                 }
                 Ok(Cmd::Look) => looks.again(),
@@ -177,6 +196,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Cmd::Stop) | Err(_) => break,
+            }
+            if gone != written && store::save(&gone_file(), &gone).is_ok() {
+                written = gone.clone();
             }
             if before.elapsed() >= IDLE {
                 looks.again();
@@ -195,10 +217,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 looks.again();
                 continue;
             }
-            let (ids, mut now): (Vec<u32>, Vec<Note>) = match read(&last) {
+            let mut now: Vec<Note> = match read(&last) {
                 Some(v) => {
                     late = None;
-                    (v.iter().map(|n| n.id).collect(), v)
+                    still_gone(&mut gone, &v.iter().map(|n| (n.id, n.at)).collect::<Vec<_>>());
+                    v
                 }
                 // Windows may be busy with it.
                 None if late.get_or_insert_with(Instant::now).elapsed() < PATIENCE => {
@@ -213,23 +236,22 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                         // To see how it was left.
                         looks.again();
                         let Ok(list) = list else { continue };
-                        ((&list).into_iter().filter_map(|n| n.Id().ok()).collect(), list.into_iter().filter_map(|n| ask(&n).ok()).collect())
+                        list.into_iter().filter_map(|n| ask(&n).ok()).collect()
                     } else if seen.is_some() {
                         if !asks.knows(&mark) {
                             looks.again();
                         }
                         // Still the same, except for what the user got rid of.
-                        (last.iter().map(|n| n.id).chain(gone.iter().copied()).collect(), last.clone())
+                        last.clone()
                     } else {
                         looks.again();
                         continue;
                     }
                 }
             };
-            still_gone(&mut gone, &ids);
             now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
             // Leave out the ones the user got rid of, so a closed panel stays cleared.
-            now.retain(|n| !gone.contains(&n.id));
+            now.retain(|n| !is_gone(&gone, n.id, n.at));
             now.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
             let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
             // What was there before we started is not news.
@@ -245,6 +267,91 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
     tx
 }
 
+/// Who hears about clicks, by the name of the sender. Looking for it takes too long to begin with it at the click.
+static LISTENERS: Mutex<Vec<(String, Option<GUID>)>> = Mutex::new(vec![]);
+/// A notification has come: find out who is to be told if it is clicked.
+pub fn prepare(aumid: &str, app: &str) -> Option<GUID> {
+    let c = crate::apps::listener(aumid).or_else(|| crate::apps::listener(app).filter(|_| app != aumid));
+    let mut all = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|l| l.0 != aumid);
+    all.push((aumid.into(), c));
+    c
+}
+/// Tell the program that sent it that it was clicked, as Windows does. It can then show what it is about, and is started
+/// first if need be. False if it cannot be told.
+pub fn click(aumid: &str, app: &str, words: &str) -> bool {
+    use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Notifications::INotificationActivationCallback;
+    let known = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == aumid).map(|l| l.1);
+    let Some(class) = known.unwrap_or_else(|| prepare(aumid, app)) else { return false };
+    let told = || unsafe {
+        let l: INotificationActivationCallback = CoCreateInstance(&class, None, CLSCTX_LOCAL_SERVER)?;
+        // It may only come to the front if we let it.
+        let _ = CoAllowSetForegroundWindow(&l, None);
+        crate::wins::let_forward();
+        l.Activate(&HSTRING::from(aumid), &HSTRING::from(words), &[])
+    };
+    told().is_ok()
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(psz_sound: *const u16, hmod: *mut std::ffi::c_void, fdw_sound: u32) -> i32;
+}
+
+fn expand_env(path: &str) -> String {
+    if !path.contains('%') {
+        return path.to_string();
+    }
+    let wide = HSTRING::from(path);
+    unsafe {
+        let needed = windows::Win32::System::Environment::ExpandEnvironmentStringsW(&wide, None);
+        if needed == 0 {
+            return path.to_string();
+        }
+        let mut buf = vec![0u16; needed as usize];
+        let written = windows::Win32::System::Environment::ExpandEnvironmentStringsW(&wide, Some(&mut buf));
+        if written == 0 {
+            return path.to_string();
+        }
+        crate::util::text(&buf[..written.min(buf.len() as u32) as usize])
+    }
+}
+
+/// Plays the user's configured Windows default notification sound asynchronously.
+/// Respects `(None)` when the Windows Sound event is cleared.
+pub fn play_sound() {
+    const SND_ASYNC: u32 = 0x0001;
+    const SND_NODEFAULT: u32 = 0x0002;
+    const SND_ALIAS: u32 = 0x0001_0000;
+    const SND_FILENAME: u32 = 0x0002_0000;
+    let key = r"AppEvents\Schemes\Apps\.Default\Notification.Default\.Current";
+    match crate::util::reg_text(windows::Win32::System::Registry::HKEY_CURRENT_USER, key, "") {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let path = expand_env(trimmed);
+            let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                let _ = PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+            }
+        }
+        None => {
+            let alias: Vec<u16> = "Notification.Default".encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                let _ = PlaySoundW(alias.as_ptr(), std::ptr::null_mut(), SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+            }
+        }
+    }
+}
+
+/// Opens the classic Windows Sound control panel directly on the **Sounds** tab.
+pub fn open_sound_settings() {
+    crate::util::run("rundll32.exe", "shell32.dll,Control_RunDLL mmsys.cpl,,2", false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,45 +362,46 @@ mod tests {
         assert!(notes(&db, 0, 0, &[]).is_none(), "a list that looks different is not an empty one");
         for sql in [
             c"CREATE TEMP TABLE NotificationHandler (RecordId, PrimaryId)",
-            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId)",
+            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId, Tag)",
             c"INSERT INTO NotificationHandler VALUES (1, 'Some.App')",
-            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000
+            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000, CASE column1 WHEN 1 THEN 'abc' END
               FROM (VALUES (1, 'toast', 1001, 0, 100), (2, 'toast', 1000, 0, 500), (3, 'toast', -11644473600, 1, 500), (4, 'toast', NULL, 'TRUE', 0), (5, 'badge', 1001, 0, 500),
                             (6, 'toast', NULL, 1, 100), (7, 'toast', NULL, 'TRUE', 100), (8, 'toast', NULL, 1, 450))",
         ] {
             db.rows(sql, 0).unwrap();
         }
-        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None };
+        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None, words: None };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
-        assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, ..known });
+        assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, words: Some("type=click&tag=abc".into()), ..known });
+        assert_eq!(all[1].words.as_deref(), Some(""), "without a tag");
     }
 
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {
         // The user cleared while 1, 2 and 3 were listed.
-        let mut gone = HashSet::from([1, 2, 3]);
+        let all = [(1, 1000), (2, 2000), (3, 3000)];
+        let mut gone = Gone::from(all);
+        let held = |g: &Gone| all.iter().filter(|(id, at)| is_gone(g, *id, *at)).map(|n| n.0).collect::<Vec<_>>();
         // Windows keeps handing the same ones back: still left out, so the reopened panel is empty.
-        still_gone(&mut gone, &[3, 2, 1]);
-        assert_eq!(gone, HashSet::from([1, 2, 3]));
-        // Windows finally drops 2: forgotten, the other two stay out.
-        still_gone(&mut gone, &[1, 3]);
-        assert_eq!(gone, HashSet::from([1, 3]));
-        // A genuinely new notification is not held back.
-        still_gone(&mut gone, &[1, 3, 4]);
-        assert!(!gone.contains(&4));
-        // Once they all leave, nothing is remembered and an id may be reused.
+        still_gone(&mut gone, &all);
+        assert_eq!(held(&gone), [1, 2, 3]);
+        // Also after Smooth was started again, and when the list was empty for a moment.
+        let mut gone: Gone = serde_json::from_str(&serde_json::to_string(&gone).unwrap()).unwrap();
         still_gone(&mut gone, &[]);
-        assert!(gone.is_empty());
+        assert_eq!(held(&gone), [1, 2, 3]);
+        // Windows finally drops 2: forgotten, the other two stay out. A new one is not held back.
+        still_gone(&mut gone, &[(1, 1000), (3, 3000), (4, 4000)]);
+        assert_eq!(held(&gone), [1, 3]);
+        assert!(!is_gone(&gone, 4, 4000));
     }
 
     #[test]
-    fn one_removed_notification_does_not_come_back() {
-        // The user dismissed 7 while 7 and 8 were listed.
-        let mut gone = HashSet::from([7]);
-        still_gone(&mut gone, &[7, 8]);
-        assert!(gone.contains(&7), "held back while Windows still lists it");
-        still_gone(&mut gone, &[8]);
-        assert!(gone.is_empty(), "forgotten once Windows drops it");
+    fn a_number_that_is_used_again_is_not_held_back() {
+        let mut gone = Gone::from([(7, 1000)]);
+        assert!(is_gone(&gone, 7, 1001), "the clocks may differ a little");
+        assert!(!is_gone(&gone, 7, 90_000));
+        still_gone(&mut gone, &[(7, 90_000)]);
+        assert!(gone.is_empty());
     }
 }

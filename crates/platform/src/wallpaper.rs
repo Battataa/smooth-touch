@@ -56,10 +56,6 @@ pub fn current(x: i32, y: i32) -> Picture {
     read().unwrap_or(Picture::Colour(20, 22, 30))
 }
 
-/// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
-/// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
-/// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
-/// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
 /// A number that tells two pictures apart, from one in a hundred of their pixels.
 fn glance(bgra: &[u8]) -> u64 {
     bgra.as_chunks::<4>().0.iter().step_by(101).fold(bgra.len() as u64, |n, p| (n ^ u32::from_le_bytes(*p) as u64).wrapping_mul(0x0100_0000_01b3))
@@ -68,6 +64,10 @@ fn glance(bgra: &[u8]) -> u64 {
 /// So many black pictures are not believed after a change of size. Then it is really dark there.
 const DOUBT: u32 = 4;
 
+/// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
+/// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
+/// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
+/// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
 pub struct MagCapture {
     /// The first picture of a new size is often black, whatever there is to see, and the first of another place
     /// still shows the one before.
@@ -77,6 +77,8 @@ pub struct MagCapture {
     seen: std::cell::Cell<u64>,
     w: i32,
     h: i32,
+    /// The most bytes a picture of it ever had.
+    largest: usize,
     host: windows::Win32::Foundation::HWND,
     mag: windows::Win32::Foundation::HWND,
     exclude: Vec<isize>,
@@ -121,6 +123,7 @@ thread_local! {
     static MAG_INIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MAG_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     static MAG_WANT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+    static MAG_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MAG_GOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -135,11 +138,12 @@ unsafe extern "system" fn mag_scaling_cb(
     _dirty: windows::Win32::Graphics::Gdi::HRGN,
 ) -> windows::core::BOOL {
     use windows::core::BOOL;
-    if srcdata.is_null() || srcheader.width == 0 || srcheader.height == 0 {
+    // Ignore stale callbacks fired outside an active capture, or mismatched sizes from another slot.
+    if !MAG_ACTIVE.get() || srcdata.is_null() || srcheader.width == 0 || srcheader.height == 0 {
         return BOOL(1);
     }
     let (ww, wh) = MAG_WANT.get();
-    if ww <= 0 || wh <= 0 {
+    if ww <= 0 || wh <= 0 || (srcheader.width as i32) != ww || (srcheader.height as i32) != wh {
         return BOOL(1);
     }
     let row_bytes = (srcheader.width as usize) * 4;
@@ -236,7 +240,7 @@ impl MagCapture {
                 }
                 return None;
             }
-            let mut cap = Self { w, h, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
+            let mut cap = Self { w, h, largest: 0, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
             cap.set_excluded(exclude);
             Some(cap)
         }
@@ -272,12 +276,14 @@ impl MagCapture {
         // straight into it with zero heap allocation and zero redundant memset(0).
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
         MAG_WANT.set((self.w, self.h));
+        MAG_ACTIVE.set(true);
         MAG_GOT.set(false);
         if self.place.replace((x, y)) != (x, y) {
             self.doubt.set(DOUBT);
         }
         let src = RECT { left: x, top: y, right: x + self.w, bottom: y + self.h };
         let ok = unsafe { MagSetWindowSource(self.mag, src).as_bool() } && MAG_GOT.get();
+        MAG_ACTIVE.set(false);
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
         if !ok {
             return false;
@@ -292,6 +298,14 @@ impl MagCapture {
         }
         self.seen.set(seen);
         true
+    }
+    /// It has not looked for a while, so its first picture may be an old one.
+    pub fn anew(&self) {
+        self.doubt.set(DOUBT);
+    }
+    /// What Windows keeps when it is closed.
+    pub fn largest(&self) -> usize {
+        self.largest
     }
     /// The last picture was not believed, and the next may be good.
     pub fn in_doubt(&self) -> bool {
@@ -310,6 +324,7 @@ impl MagCapture {
             return;
         }
         (self.w, self.h) = (w, h);
+        self.largest = self.largest.max(w as usize * h as usize * 4);
         self.doubt.set(DOUBT);
         unsafe {
             for win in [self.host, self.mag] {

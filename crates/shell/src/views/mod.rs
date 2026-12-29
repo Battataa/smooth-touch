@@ -7,6 +7,7 @@ pub mod menu;
 pub mod quick;
 pub mod settings;
 pub mod start;
+pub mod steam;
 pub mod switcher;
 pub mod update;
 pub mod welcome;
@@ -46,6 +47,7 @@ pub mod topic {
     pub const PLAYERS: u32 = 1 << 24;
     pub const STEAM: u32 = 1 << 25;
     pub const T3CHAT: u32 = 1 << 26;
+    pub const PERIPHERALS: u32 = 1 << 27;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -61,6 +63,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Calendar => tr("Calendar").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -70,6 +73,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::NotifIsland(_) => tr("Notifications").into(),
+        What::Island(i) if st.stats_on(st.main).first() == Some(i) => "Computer stats".into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -90,7 +94,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
-        What::Island(I::Steam) | What::Widget(I::Steam) => STEAM,
+        What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
+        What::Island(I::Steam) => STEAM | ICONS,
+        What::Widget(I::Steam) => STEAM | ICONS | VIEW,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -99,8 +105,9 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA,
+        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA | PERIPHERALS,
         What::Weather => WEATHER,
+        What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
@@ -152,7 +159,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
             },
             String::new(),
         ),
-        What::Island(i) => (format!("{i:?}"), String::new()),
+        What::Island(i) => (format!("{i:?}{}", keeps_row(st, monitor, *i)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -160,6 +167,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::NotifIsland(seq) => (format!("ni:{seq}"), String::new()),
+        What::Widget(I::Gpu) => (format!("gpu{:?}", st.gpu_tab), String::new()),
         What::Widget(I::Ai) => (
             "ai".into(),
             format!(
@@ -174,6 +182,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
     };
     let at = match w {
         What::Start => start::searching(st) as i32,
+        What::Widget(I::Gpu) => st.gpu_tab as i32,
         _ => 0,
     };
     Key { shell, content, at }
@@ -184,6 +193,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
+        What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -194,6 +204,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
+        What::Tip(t) if t.contains('\n') => {
+            let wide = t.lines().enumerate().map(|(n, l)| sh.measure(l, 12.5, if n == 0 { 600 } else { 400 }, None).0).fold(0.0, f32::max);
+            (wide.min(420.0).ceil() + 26.0, 14.0 + 18.0 * t.lines().count() as f32)
+        }
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::NotifIsland(seq) => island::size(st, sh, ctx, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
@@ -227,9 +241,10 @@ pub fn radius(w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         // All of it stays when a panel opens: see `still`.
-        What::Island(Island::Status) => {}
+        What::Island(i) if keeps_row(ui.st, ui.ctx.monitor, *i) => {}
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
+        What::Calendar => home::draw_calendar(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -239,6 +254,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
+        // A name, and more about it below.
+        What::Tip(t) if t.contains('\n') => {
+            let mut a = ui.p.area().inset(12.0, 7.0);
+            for (n, l) in t.lines().enumerate() {
+                let (weight, color) = if n == 0 { (600, ui.c.text) } else { (400, ui.c.dim) };
+                ui.text(l, a.cut_top(18.0), 12.5, weight, color);
+            }
+        }
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
@@ -258,21 +281,34 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub enum Still {
     /// The search. `draw` leaves room for it.
     Field,
-    /// One of the buttons of an island, also while that is a panel. It gets the room beside them.
+    /// What the buttons of an island lie on while that is a panel.
+    Row,
+    /// The frame around one of them.
+    Marker,
+    /// One of the buttons of an island, also while that is a panel.
     Button(usize),
+    /// The top of a panel with tabs. Only what is below slides from one to the other.
+    Head,
 }
 /// `row`: whether the panel has the buttons of its island.
 pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
-    match w {
-        _ if row || *w == What::Island(Island::Status) => (0..bar::buttons(st, sh, ctx).len()).map(Still::Button).collect(),
+    let mut all: Vec<_> = match w {
+        _ if row || matches!(w, What::Island(i) if keeps_row(st, ctx.monitor, *i)) => {
+            [Still::Row, Still::Marker].into_iter().chain((0..bar::buttons(st, sh, ctx, row_of(st, ctx.monitor, w), None).len()).map(Still::Button)).collect()
+        }
         What::Start => vec![Still::Field],
         _ => vec![],
-    }
+    };
+    all.extend((*w == What::Widget(Island::Gpu)).then_some(Still::Head));
+    all
 }
 pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
     match s {
         Still::Field => start::field(ui),
+        Still::Row => bar::capsule(ui),
+        Still::Marker => bar::marker(ui, w),
         Still::Button(i) => bar::button(ui, w, i),
+        Still::Head => widgets::head(ui),
     }
 }
 /// All of it in one picture.
@@ -284,18 +320,32 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
     if *w == What::Start {
         start::field(ui);
     }
+    if *w == What::Widget(Island::Gpu) {
+        widgets::head(ui);
+    }
 }
+/// How wide the panels with those buttons are.
+pub const PANEL: f32 = 400.0;
 /// Whether an island keeps its buttons in sight when it turns into a panel.
-pub fn keeps_row(i: Island) -> bool {
-    i == Island::Status
+pub fn keeps_row(st: &State, monitor: isize, i: Island) -> bool {
+    i == Island::Status || st.stats_on(monitor).first() == Some(&i)
+}
+/// The island whose buttons a panel keeps, if it keeps any.
+pub fn row_of(st: &State, monitor: isize, w: &What) -> Island {
+    match w {
+        What::Island(i) => *i,
+        What::Widget(i) => st.host(*i, monitor),
+        _ => Island::Status,
+    }
 }
 /// How large an island gets when it turns into a panel.
 pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f32) {
-    if !keeps_row(i) {
+    if !keeps_row(st, ctx.monitor, i) {
         return size(st, sh, ctx, w);
     }
     let (s, row) = (size(st, sh, Ctx { h: ctx.h - bar::H, ..ctx }, w), bar::size(st, sh, ctx, i));
-    (s.0.max(row.0), s.1 + row.1)
+    // All of them are as wide, so nothing moves aside when one takes the place of another.
+    (s.0.max(row.0 + bar::LIFT * 2.0).max(PANEL), s.1 + row.1 + bar::LIFT)
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.

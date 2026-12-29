@@ -3,67 +3,101 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## 0.6.0-light.4
-
-### Fixed
-
-- A wireless mouse that answers late could, in rare cases, have brought Smooth down while it read the battery.
-
-## 0.6.0-light.3
+## Next
 
 ### New
 
-- **Settings in groups**: Look, Bar and panels, Apps and connections, System. Music, Steam, devices and the AI have pages
-  of their own. Every setting is still there.
+- **Your Steam games on the bar.** The Steam island opens your installed games as covers: click one to play, drag it to its place,
+  right-click it for more. A download is on top of them, with its speed, graph and pause.
+- **The graphics card**: how busy it is on the bar, the programs that use it most, and a second tab with its memory, temperatures,
+  clocks, power and fan, as the driver of AMD or NVIDIA tells them.
+- **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
 - **New animations**, by Darkmuzishn0001. Islands open, close and switch along drawn curves, content slides instead of fading, app
   icons grow together with their island, and windows minimise into their icon. Springs can be switched off.
 - **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
 - **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
   T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
-- **How busy the graphics card is**, on the bar and with the programs that use it most: *Islands* → *GPU*.
-- **A button to close a window** in Alt+Tab.
-- Liquid Glass looks clearer when you switch it on for the first time: a narrower edge, less colour split and no glare. It is
-  still off at first, and settings you already have stay.
+- **Choose what stands beside the song**: the sound wave, whose place the buttons take under the pointer, buttons that are always
+  there, or those with a progress bar you can drag.
+- **A music player in quick settings** (Win+A). Off at first: *Music* → *Player in quick settings*.
+- **Lyrics can keep the pill at one width**, which you set.
+- **Settings in groups.** Music, Steam, devices and the AI have pages of their own. Every setting is still there.
+- **Speeds in MB/s or Mbps**, and a button to close a window in Alt+Tab.
 
-### Fixed
+### Better
 
-- The programs in the panels of the memory and the processor are there at once. Before, the list came a second later.
-- With a hidden bar, Alt+Tab began with an old picture in its glass.
-- Glass that moves is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
-- Without springs, panels no longer hitch halfway while they open and close.
-
-## 0.6.0-light.2
-
-### Fixed
-
-- With the bar set to always hide, the light at the edge of the screen flickered twice when you brought it back.
-
-## 0.6.0-light.1
-
-The first version of Smooth Light. What is below this one is from the official Smooth.
-
-### New
-
-- **Live Liquid Glass that costs much less.** It only looks at what is behind the glass, slows down when nothing moves, and stops
-  when a full-screen program hides the bar.
-- **Steam downloads on the bar**, with the game's picture, a speed graph, pause and resume. A second click opens Steam.
-- **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
-- **Speeds in MB/s or Mbps**, for downloads and the network.
-- **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
-- **Drag the playback bar in the pill or in quick settings** to move through a song, or turn the mouse wheel on it for five seconds at a time.
-- **A music player in quick settings** (Win+A), with a button to switch between players. Off at first: *Home panel* → *Player in
-  quick settings*.
-- **Lyrics keep the pill at one width**, which you can set.
+- Moving glass is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
+- The programs in the panels of the memory and the processor are there at once.
+- The covers in the Steam panel are there at once, and take less memory.
+- Liquid Glass looks clearer when you switch it on for the first time. Settings you already have stay.
 
 ### Fixed
 
 - Notifications could make Windows write to the disk without end. Based on work by avram-florin.
+- A click on a notification opens what it is about, such as the chat, when its app listens for clicks. Before, it mostly only
+  brought the app forward.
+- A Steam download that was called off stayed on the bar as paused.
 - Window previews flickered, most of all while a video was playing.
 - The colour picker flickered and could show the window underneath.
-- Panels opened with a visible jump in quality, and pills jittered at the end of opening.
-- A hidden bar came back with an old picture in its glass.
+- A hidden bar came back, and Alt+Tab began, with an old picture in the glass.
+- Memory kept growing while you used it. Windows keeps a part of every magnifier that is closed, so those behind the
+  live glass are now used again.
 - The fog symbol in the weather was a white box.
-- Memory kept growing while you used it.
+- A wireless mouse that answers late could bring Smooth down while it read the battery.
+
+## 0.6.0-fork.3.3
+
+### New
+
+- **Live Liquid Glass performance overhaul** adapted from **[smooth-light](https://github.com/RuslanAdyghe/smooth-light)** by **RuslanAdyghe**: region-based Windows Magnification API (`MW_FILTERMODE_EXCLUDE`) capture, dirty-rect D3D11 GPU patching, adaptive pacing, and magnifier reuse.
+- **Fast Windows Search Indexing (`SYSTEMINDEX`)**: direct `Search.CollatorDSO` SQL queries over a persistent warm COM worker (`4.5 ms` warm avg, `43.9 ms` cold), `System.Search.Rank` + stem relevance scoring (`80..=460`), `FREETEXT` content search (`65`), strict dot/hidden/system-folder & `AppData` filtering, SQL/wildcard escaping, `45 ms` debounce, and a cancellable bounded user-folder fallback (`44.7 ms`).
+- **Interactive accent colour wheel**: replaces the 8 fixed presets with **Automatic** (`A`), **As in Windows** (`W`), and an expandable HSV colour wheel with **Brightness** slider, live swatch preview, and editable `#RRGGBB` hex input.
+- **Explorer drag-and-drop & live pin sync**: elevated-safe `WM_DROPFILES` drag-and-drop pinning across UIPI to the taskbar or Start (resolving `.lnk` shortcuts), live Explorer right-click *Pin to taskbar* sync (`Taskband\Favorites` + `User Pinned\TaskBar`), and live Windows 11 right-click *Pin to Start* sync (`start2.bin` watcher + `Export-StartLayout`).
+
+### Better
+
+- Fixed live apps disappearing behind glass menus (replaced the broken `mag_scaling_cb` HWND check with `MAG_ACTIVE` + exact `(width, height)` matching).
+- Fixed top-band flickering on still glass menus over acrylic/GPU-accelerated windows with a 1-frame `DwmFlush()` anti-tear confirmation guard for torn horizontal Magnification API tiles.
+- Reset glass epochs cleanly on live-mode/wallpaper changes, kept `MagCapture` `DOUBT = 4`, and added an accent-only fast path so colour edits no longer tear down glass layers.
+
+## 0.6.0-fork.3.2
+
+### Better
+
+- Removed the leftover dark backing border rectangle around loaded taskbar hover app previews (dark backing now renders only when DWM thumbnail creation fails).
+
+## 0.6.0-fork.3.1
+
+### Better
+
+- Fixed `Alt+Tab` after `Win+D` or minimizing an app reopening a different window: Smooth now tracks true most-recently-used (MRU) activation order across `Win+D`, ignores desktop/shell overlay activations, and selects the last active app first when switching from the desktop.
+- Updated README to the `35fe96c` base with Liquid Glass, Spotify, Wallpaper Engine, Device batteries (PR #808), and `Win+X` system tools menu (PR #1091) previews.
+
+## 0.6.0-fork.3
+
+### New
+
+- Liquid Glass material (`Material::Glass`) with D3D11 HLSL bevel refraction, RGB chromatic dispersion, directional specular light, splay sheen, adjustable border hairline, linear zero-tint frost diffusion, collapsible options, resource warning, and `games.blur_in_fullscreen` fallback/prune.
+- Backdrop blur radius (`0–24`) and shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`) controls.
+- App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom Smooth logo picker (`look.logo`).
+- Wallpaper Engine integration with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, preview thumbnails, CLI switching, Pause/Play + open footer, and a toggle under **Settings → Bar → Islands**.
+- Local Spotify SMTC integration with Shuffle/Repeat controls, `home.prefer_spotify`, and fallback accent colour.
+- Dedicated toggleable **Device batteries** island and popover panel (PR #808) with BatteryHub snapshot/CLI support and identity-matched Windows Bluetooth battery readings, refreshed every 30 seconds.
+- **Win+X** and right-click Start system tools menu (PR #1091) with Terminal / Terminal (Admin), Task Manager, Device Manager, Event Viewer, Disk/Computer Management, Run, Settings, Power, and Show desktop.
+- Community PR features: synced LRCLIB lyrics (`home.lyrics`), custom JSON metric widgets (`Island::Custom`, `[[widgets]]`), search unit conversions, AI provider logos, `Detail::Accounts`, dual rings (`Ring::Dual`), `claude_keep`, and Antigravity CLI support.
+- Elevated Task Scheduler logon task autostart (`\Smooth`, with `HKCU\...\Run` fallback) and UIPI message filters for shell hooks and AppBar messages.
+
+### Better
+
+- All widget islands (`Memory`, `CPU`, `Disk`, `Network`, `AI limits`, `GitHub`, `Screen time`, `Wallpaper`, `Custom widgets`, `Device batteries`) and `Weather` now morph smoothly open and closed out of their own bar pills like Home, Start, and Quick Settings.
+- Live cached DWM thumbnails for minimized / `Win+D` windows in both the bar hover popover and Alt+Tab.
+- App icon shown in the top-left corner of taskbar hover previews, with smooth cross-fades and animated glass tracking when switching between apps.
+- Alt+Tab after `Win+D` or minimizing an app now selects the top recent window instead of skipping to the second app, and removes the leftover backing border rectangle around loaded previews.
+- Fixed pinned app tooltips showing stale wallpaper behind them in live Liquid Glass mode (`Overlay::update_glass` / `update_liquid` now update tooltips and `style.raw_wall`).
+- Fixed pinned app tooltip clearance and smooth glide between adjacent icons.
+- Centered **Device batteries** island icons and labels symmetrically with clean spacing.
+- Elevated tray right-click focus handoff, `SPI_SETWORKAREA` loop guard, and `Win+D` desktop coverage checks.
+- Clean `GlassOptions` constructor for `GlassStyle::new` (passes strict `RUSTFLAGS=-Dwarnings` clippy checks).
 
 ## 0.6.0
 

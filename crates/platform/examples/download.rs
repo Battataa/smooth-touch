@@ -1,6 +1,6 @@
 //! Prints what the bar would say about a download of Steam.
 fn main() {
-    let Some(mut w) = smooth_platform::steam::Watch::new() else { return println!("no Steam") };
+    let Some(mut w) = smooth_platform::download::Watch::new() else { return println!("no Steam") };
     for _ in 0..std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(5) {
         let t = std::time::Instant::now();
         let p = w.look();

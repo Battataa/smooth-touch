@@ -1,8 +1,7 @@
 # Changing Smooth
 
 Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
-This is Smooth Light, an unofficial edition. Changes that would help everybody are best offered to the
-[official Smooth](https://github.com/fursonek/smooth) as well.
+Questions about the code are welcome in `#development` on [Discord](https://discord.gg/ypYdthMUR6); bugs and changes belong here on GitHub.
 
 ## Building
 
@@ -48,6 +47,16 @@ everything the others have. At the top of a file:
 
 Look at the result with `smooth --render settings-general out.png de`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`.
 The command names the texts that were cut.
+
+## Making a release
+
+1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
+   Use headings, lists and plain sentences; the program shows nothing else.
+2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
+3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
+
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds, publishes and tells the Discord server. Every copy of Smooth offers the new version within six hours,
+so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem
 

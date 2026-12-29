@@ -1,360 +1,466 @@
-//! How far Steam is with a download. Its manifests of games say so only once it stops, but the log names every
-//! depot it starts on, and next to the download is a file with one entry for each piece that has arrived.
-use std::collections::VecDeque;
+//! What Steam writes down on this computer: the games, how far a download is, the favourites, the user's own status.
+use crate::config::SteamCfg;
+use crate::feeds::vdf;
+use serde_json::Value;
 
-/// What one entry of that file takes: the name of the piece and what became of it. The head of the file is as long.
-pub const ENTRY: u64 = 24;
-/// A piece is up to 1 MB before it is packed.
-const PIECE: u64 = 900_000;
-/// The speed is that of the last so many seconds, from one heap of pieces to another.
-const SPAN: f64 = 12.0;
-/// Without a new heap for so long, it is getting slower.
-const LATE: f64 = 6.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Depot {
-    pub id: u32,
-    pub manifest: u64,
-    pub pieces: u64,
-}
-
-/// What the log has said so far.
+/// A game in a library, installed or on its way there.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Log {
-    pub app: u32,
-    pub running: bool,
-    /// Begun, but not going on at the moment.
-    pub paused: bool,
-    /// Bytes that were there when it started or went on, and all of them.
-    pub had: u64,
-    pub total: u64,
-    pub depots: Vec<Depot>,
-    /// Another number for every start.
-    pub start: u32,
+pub struct Game {
+    /// The number Steam knows it by.
+    pub id: String,
+    pub name: String,
+    /// It can be played, even while an update is on its way.
+    pub installed: bool,
+    pub favourite: bool,
+    pub load: Option<Load>,
+    /// When it was played last, in seconds since 1970; 0 for never.
+    pub played: i64,
+    /// Where its files are; empty if they are not there.
+    pub dir: String,
+    /// Set for a program the user has added to the library that is not from Steam: where its icon is.
+    pub added: Option<String>,
+    /// The program itself, known only for what the user has added.
+    pub exe: String,
+    /// How long it has been played, in minutes.
+    pub minutes: u64,
 }
-impl Log {
-    pub fn line(&mut self, l: &str) {
-        let l = l.split_once("] ").map_or(l, |x| x.1).trim();
-        if let Some(rest) = l.strip_prefix("Downloading ") {
-            let mut w = rest.split_whitespace();
-            let (Some(Ok(pieces)), Some("chunks"), Some("for"), Some("depot"), Some(Ok(id))) = (w.next().map(str::parse), w.next(), w.next(), w.next(), w.next().map(str::parse)) else { return };
-            let Some(Ok(manifest)) = w.next().map(|m| m.trim_matches(['(', ')']).parse()) else { return };
-            if self.running {
-                self.depots.retain(|d| d.id != id);
-                self.depots.push(Depot { id, manifest, pieces });
-            }
-            return;
+impl Game {
+    /// Whether a running program belongs to it.
+    fn owns(&self, exe: &str) -> bool {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if self.added.is_some() {
+            // Its folder may be anything, even one that is full of other programs.
+            return !self.exe.is_empty() && same(&self.exe, exe);
         }
-        let Some((id, what)) = l.strip_prefix("AppID ").and_then(|r| r.split_once(' ')) else { return };
-        let Ok(id) = id.parse::<u32>() else { return };
-        if let Some(r) = what.strip_prefix("update started : download ") {
-            let Some((had, total)) = r.split([',', ' ']).next().and_then(|n| n.split_once('/')) else { return };
-            let (Ok(had), Ok(total)) = (had.parse(), total.parse()) else { return };
-            *self = Log { app: id, running: total > 0, paused: false, had, total, depots: vec![], start: self.start.wrapping_add(1) };
-        } else if id == self.app {
-            if let Some(s) = what.strip_prefix("state changed : ") {
-                let begun = s.contains("Update Started") && self.total > 0;
-                let on = s.contains("Update Running");
-                self.running = on && (begun || self.running);
-                self.paused = begun && !on;
-            } else if what.starts_with("update canceled") || what.strip_prefix("App update changed : ").is_some_and(|s| s.starts_with("None") || s.contains("Stopping")) {
-                self.running = false;
-            }
-        }
+        !self.dir.is_empty() && exe.get(..self.dir.len()).is_some_and(|d| same(d, &self.dir)) && exe[self.dir.len()..].starts_with('\\')
+    }
+    /// The number its pictures and collections go by. A program that was added has a longer one to be started with.
+    pub fn art(id: &str) -> String {
+        id.parse::<u64>().ok().filter(|n| *n > u32::MAX as u64).map_or(id.into(), |n| (n >> 32).to_string())
     }
 }
 
-/// What the pieces of a depot weigh as they are sent, by the manifest Steam keeps of it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Weights {
-    /// The start of the name of a piece, and its bytes. In order.
-    each: Vec<(u64, u32)>,
-    pub bytes: u64,
-    pub pieces: u64,
+/// A download or an update that is not done yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Load {
+    /// How much of the present step is done, 0–1.
+    pub part: f32,
+    pub step: Step,
 }
-impl Weights {
-    pub fn read(manifest: &[u8]) -> Option<Weights> {
-        const FILES: u32 = 0x71F6_17D0;
-        const ABOUT: u32 = 0x1F48_12BE;
-        let word = |at: usize| Some(u32::from_le_bytes(manifest.get(at..at.checked_add(4)?)?.try_into().ok()?));
-        let mut each = vec![];
-        let mut at = 0usize;
-        loop {
-            let (kind, len) = (word(at)?, word(at + 4)? as usize);
-            let body = manifest.get(at + 8..(at + 8).checked_add(len)?)?;
-            match kind {
-                FILES => {
-                    fields(body, |k, _, file| {
-                        if k == 1 {
-                            fields(file, |k, _, piece| {
-                                if k == 6 {
-                                    let (mut name, mut size) = (None, 0);
-                                    fields(piece, |k, n, b| match k {
-                                        1 => name = key(b),
-                                        5 => size = n as u32,
-                                        _ => {}
-                                    });
-                                    each.extend(name.map(|n| (n, size)));
-                                }
-                            });
-                        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Download,
+    /// Everything is here and is being put in its place.
+    Install,
+    Paused,
+}
+
+/// What the user shows to friends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Offline,
+    Online,
+    Busy,
+    Away,
+    Invisible,
+}
+
+/// Everything the island and its panel need.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Library {
+    /// The program itself; empty when Steam is not on this computer.
+    pub exe: String,
+    pub games: Vec<Game>,
+    pub status: Option<Status>,
+    /// The numbers of the games that Steam says are running.
+    pub running: Vec<String>,
+}
+impl Library {
+    /// Which games are being played: what Steam says, and whatever has a window. `exes`: the programs of the open windows.
+    pub fn playing(&self, exes: &[&str]) -> Vec<String> {
+        let on = |g: &&Game| self.running.iter().any(|r| *r == g.id || *r == Game::art(&g.id)) || exes.iter().any(|e| g.owns(e));
+        self.games.iter().filter(on).map(|g| g.id.clone()).collect()
+    }
+    /// The windows of a game, out of all those that are open.
+    pub fn windows(&self, id: &str, open: &[(isize, &str)]) -> Vec<isize> {
+        let game = self.games.iter().find(|g| g.id == id);
+        open.iter().filter(|w| game.is_some_and(|g| g.owns(w.1))).map(|w| w.0).collect()
+    }
+}
+
+// Bits of `StateFlags`.
+const INSTALLED: u64 = 4;
+const RUNNING: u64 = 1 << 8;
+const PAUSED: u64 = 1 << 9;
+const STARTED: u64 = 1 << 10;
+
+/// Reads one `appmanifest_….acf`.
+pub fn game(text: &str) -> Option<Game> {
+    let first = |k: &str| vdf(text, k).first().copied();
+    let number = |k: &str| first(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let (id, name) = (first("appid")?, first("name")?);
+    // What several games share is no game.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || name.starts_with("Steamworks") {
+        return None;
+    }
+    let flags = number("StateFlags");
+    let part = |done: u64, all: u64| if all > 0 { (done as f64 / all as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let (down, all) = (number("BytesDownloaded"), number("BytesToDownload"));
+    let load = (flags & (RUNNING | PAUSED | STARTED) != 0).then(|| {
+        if flags & PAUSED != 0 {
+            Load { part: part(down, all), step: Step::Paused }
+        } else if all > 0 && down >= all {
+            Load { part: part(number("BytesStaged"), number("BytesToStage")), step: Step::Install }
+        } else {
+            Load { part: part(down, all), step: Step::Download }
+        }
+    });
+    Some(Game {
+        id: id.into(),
+        name: name.into(),
+        installed: flags & INSTALLED != 0,
+        favourite: false,
+        load,
+        played: number("LastPlayed") as i64,
+        dir: first("installdir").unwrap_or_default().into(),
+        added: None,
+        exe: String::new(),
+        minutes: 0,
+    })
+}
+
+/// How many minutes each game has been played, from `localconfig.vdf`.
+pub fn minutes(text: &str) -> std::collections::HashMap<String, u64> {
+    let (mut path, mut last, mut out): (Vec<&str>, &str, _) = (vec![], "", std::collections::HashMap::new());
+    for l in text.lines().map(str::trim) {
+        match l {
+            "{" => path.push(last),
+            "}" => {
+                path.pop();
+            }
+            _ => {
+                let mut q = l.split('"').skip(1).step_by(2);
+                last = q.next().unwrap_or("");
+                let (true, Some(v), [.., steam, apps, id]) = (last.eq_ignore_ascii_case("Playtime"), q.next().and_then(|v| v.parse().ok()), &path[..]) else { continue };
+                if steam.eq_ignore_ascii_case("Steam") && apps.eq_ignore_ascii_case("apps") {
+                    // Programs from elsewhere have such high numbers that Steam writes them down as negative ones.
+                    let id = id.parse::<i64>().map_or(id.to_string(), |n| if n < 0 { n + (1 << 32) } else { n }.to_string());
+                    out.insert(id, v);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reads `shortcuts.vdf`: the programs from elsewhere that the user has added to the library.
+pub fn shortcuts(file: &[u8]) -> Vec<Game> {
+    #[derive(Default)]
+    struct Entry {
+        number: u32,
+        hidden: bool,
+        played: u32,
+        name: String,
+        exe: String,
+        dir: String,
+        icon: String,
+    }
+    // Every field is its kind, its name and its value. Lists may hold lists.
+    fn text<'a>(b: &mut &'a [u8]) -> Option<std::borrow::Cow<'a, str>> {
+        let n = b.iter().position(|c| *c == 0)?;
+        let s = String::from_utf8_lossy(&b[..n]);
+        *b = &b[n + 1..];
+        Some(s)
+    }
+    let (mut b, mut depth, mut e, mut out) = (file, 0, Entry::default(), vec![]);
+    let bare = |s: &str| s.trim().trim_matches('"').to_string();
+    while let Some((kind, rest)) = b.split_first() {
+        b = rest;
+        if *kind == 8 {
+            // The end of a list; that of an entry is the second from outside.
+            if depth == 2 {
+                let e = std::mem::take(&mut e);
+                if e.number != 0 && !e.name.is_empty() && !e.hidden {
+                    let icon = if e.icon.is_empty() { bare(&e.exe) } else { bare(&e.icon) };
+                    out.push(Game {
+                        id: ((e.number as u64) << 32 | 0x0200_0000).to_string(),
+                        name: e.name,
+                        installed: true,
+                        played: e.played as i64,
+                        dir: bare(&e.dir),
+                        added: Some(icon),
+                        exe: bare(&e.exe),
+                        ..Default::default()
                     });
                 }
-                ABOUT => {
-                    let (mut bytes, mut pieces) = (0, 0);
-                    fields(body, |k, n, _| match k {
-                        6 => bytes = n,
-                        7 => pieces = n,
-                        _ => {}
-                    })?;
-                    each.sort_unstable();
-                    each.dedup();
-                    each.shrink_to_fit();
-                    return (bytes > 0 && pieces > 0).then_some(Weights { each, bytes, pieces });
+            }
+            depth -= 1;
+            if depth <= 0 {
+                break;
+            }
+            continue;
+        }
+        let Some(name) = text(&mut b) else { break };
+        match kind {
+            0 => depth += 1,
+            1 => {
+                let Some(v) = text(&mut b) else { break };
+                let to = match name.to_lowercase().as_str() {
+                    "appname" => &mut e.name,
+                    "exe" => &mut e.exe,
+                    "startdir" => &mut e.dir,
+                    "icon" => &mut e.icon,
+                    _ => continue,
+                };
+                if depth == 2 {
+                    *to = v.into_owned();
                 }
-                _ => {}
             }
-            at += 8 + len;
+            2 => {
+                let Some((v, rest)) = b.split_first_chunk::<4>() else { break };
+                b = rest;
+                let v = u32::from_le_bytes(*v);
+                match name.to_lowercase().as_str() {
+                    _ if depth != 2 => {}
+                    "appid" => e.number = v,
+                    "ishidden" => e.hidden = v != 0,
+                    "lastplaytime" => e.played = v,
+                    _ => {}
+                }
+            }
+            // Something newer than this program: what follows cannot be understood.
+            _ => break,
         }
     }
-    /// The bytes of the pieces these entries name.
-    pub fn arrived(&self, entries: &[u8]) -> u64 {
-        let one = |e: &[u8]| key(e).and_then(|n| self.each.binary_search_by_key(&n, |x| x.0).ok()).map_or(0, |i| self.each[i].1 as u64);
-        entries.as_chunks::<{ ENTRY as usize }>().0.iter().map(|e| one(e)).sum()
-    }
-}
-fn key(name: &[u8]) -> Option<u64> {
-    Some(u64::from_le_bytes(name.get(..8)?.try_into().ok()?))
-}
-/// Every field of a message: its number, and its value or its bytes. None if it is broken.
-fn fields<'a>(mut b: &'a [u8], mut f: impl FnMut(u64, u64, &'a [u8])) -> Option<()> {
-    fn number(b: &mut &[u8]) -> Option<u64> {
-        let mut n = 0u64;
-        for shift in (0..64).step_by(7) {
-            let (first, rest) = b.split_first()?;
-            *b = rest;
-            n |= ((first & 127) as u64) << shift;
-            if first < &128 {
-                return Some(n);
-            }
-        }
-        None
-    }
-    while !b.is_empty() {
-        let k = number(&mut b)?;
-        let (value, len) = match k & 7 {
-            0 => (number(&mut b)?, 0),
-            1 => (0, 8),
-            2 => (0, usize::try_from(number(&mut b)?).ok()?),
-            5 => (0, 4),
-            _ => return None,
-        };
-        f(k >> 3, value, b.get(..len)?);
-        b = &b[len..];
-    }
-    Some(())
+    out
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Progress {
-    pub app: u32,
-    pub name: String,
-    pub done: u64,
-    pub total: u64,
-    pub paused: bool,
-    /// Bytes a second, once that is known.
-    pub speed: f64,
-}
-impl Progress {
-    pub fn part(&self) -> f32 {
-        (self.done as f64 / self.total.max(1) as f64).clamp(0.0, 1.0) as f32
-    }
-    /// Seconds.
-    pub fn left(&self) -> Option<i64> {
-        (self.speed >= 1000.0).then(|| (self.total.saturating_sub(self.done) as f64 / self.speed) as i64)
-    }
+/// The numbers of the games marked as favourites, from `cloud-storage-namespace-1.json`.
+pub fn favourites(json: &str) -> Vec<String> {
+    let all: Value = serde_json::from_str(json).unwrap_or_default();
+    let entry = all.as_array().into_iter().flatten().filter_map(|e| e.get(1)).find(|e| e["key"] == "user-collections.favorite" && e["is_deleted"] != true);
+    let list: Value = entry.and_then(|e| serde_json::from_str(e["value"].as_str()?).ok()).unwrap_or_default();
+    list["added"].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| n.to_string()).collect()
 }
 
-/// Turns pieces into bytes and a speed.
-#[derive(Default)]
-pub struct Meter {
-    start: u32,
-    /// The entries are only those since it went on.
-    anew: bool,
-    done: u64,
-    seen: VecDeque<(f64, u64)>,
+/// The status the user chose, from `localconfig.vdf`.
+pub fn status(text: &str, account: u32) -> Option<Status> {
+    let line = text.lines().find(|l| l.contains(&format!("\"FriendStoreLocalPrefs_{account}\"")))?;
+    let digits: String = line.split("ePersonaState").nth(1)?.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    Some(match digits.parse::<u32>().ok()? {
+        0 => Status::Offline,
+        // Looking to trade or to play counts as being there.
+        1 | 5 | 6 => Status::Online,
+        2 => Status::Busy,
+        3 | 4 => Status::Away,
+        7 => Status::Invisible,
+        _ => return None,
+    })
 }
-impl Meter {
-    /// `arrived`: bytes there are of a depot, if it has such a file. `whole`: what it weighs. `now`: in seconds.
-    pub fn step(&mut self, log: &Log, now: f64, arrived: impl Fn(u32) -> Option<u64>, whole: impl Fn(&Depot) -> Option<u64>) -> Progress {
-        if self.start != log.start {
-            *self = Meter { start: log.start, ..Default::default() };
-        }
-        let last = log.depots.len().saturating_sub(1);
-        // One depot after the other: those before the last are complete.
-        let sum: u64 = log.depots.iter().enumerate().map(|(n, d)| arrived(d.id).unwrap_or_else(|| if n < last { whole(d).unwrap_or(d.pieces * PIECE) } else { 0 })).sum();
-        self.anew |= !log.depots.is_empty() && sum < log.had / 10 * 9;
-        let done = if self.anew { log.had + sum } else { sum.max(log.had) };
-        self.done = self.done.max(done.min(log.total));
-        if self.seen.back().is_none_or(|l| l.1 != self.done || now - l.0 >= LATE) {
-            self.seen.push_back((now, self.done));
-        }
-        while self.seen.len() > 2 && now - self.seen[1].0 >= SPAN {
-            self.seen.pop_front();
-        }
-        let ((from, was), (to, is)) = (self.seen[0], self.seen[self.seen.len() - 1]);
-        let speed = if to - from >= 3.0 { (is - was) as f64 / (to - from) } else { 0.0 };
-        Progress { app: log.app, name: String::new(), done: self.done, total: log.total, paused: log.paused, speed: if log.paused { 0.0 } else { speed } }
+
+/// How well a file in Steam's cache serves as an upright cover; the lowest is the best.
+pub fn cover(file: &str) -> Option<u8> {
+    let f = file.to_lowercase();
+    if !(f.ends_with(".jpg") || f.ends_with(".png")) {
+        return None;
     }
+    ["library_capsule", "library_600x900", "library_header", "header"].iter().position(|p| f.starts_with(p)).map(|i| i as u8)
+}
+/// The same for a wide picture.
+pub fn banner(file: &str) -> Option<u8> {
+    cover(file).filter(|n| *n >= 2)
+}
+
+/// The games in the order they are shown: as the user arranged them, then favourites, then the rest by name.
+pub fn arranged<'a>(games: &'a [Game], cfg: &SteamCfg) -> Vec<&'a Game> {
+    // What is on its way is shown in any case: it is what the island is telling about.
+    let mut v: Vec<_> = games.iter().filter(|g| !cfg.favourites_only || g.favourite || g.load.is_some()).filter(|g| !cfg.hidden.contains(&g.id)).collect();
+    let name = |g: &Game| g.name.chars().flat_map(|c| crate::search::fold(c).to_lowercase()).collect::<String>();
+    v.sort_by_cached_key(|g| (cfg.order.iter().position(|o| *o == g.id).unwrap_or(usize::MAX), !g.favourite, name(g)));
+    v
+}
+
+/// Those of them that were played not too long ago, the last one first.
+pub fn recent<'a>(games: &[&'a Game], now: i64) -> Vec<&'a Game> {
+    const LONG: i64 = 60 * 86400;
+    let mut v: Vec<_> = games.iter().copied().filter(|g| g.installed && g.played > now - LONG).collect();
+    v.sort_by_key(|g| std::cmp::Reverse(g.played));
+    v
+}
+
+/// The download the island tells about: one that moves rather than one that waits, and the furthest of those.
+pub fn current(games: &[Game]) -> Option<(&Game, Load)> {
+    games.iter().filter_map(|g| Some((g, g.load?))).min_by(|a, b| (a.1.step == Step::Paused).cmp(&(b.1.step == Step::Paused)).then(b.1.step.cmp(&a.1.step)).then(b.1.part.total_cmp(&a.1.part)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn log(t: &str) -> Log {
-        let mut l = Log::default();
-        t.lines().for_each(|x| l.line(x));
-        l
-    }
-    const START: &str = "[2026-12-28 18:41:08] AppID 10 App update changed : Running Update,Preallocating,
-[2026-12-28 18:41:08] AppID 10 App update changed : Running Update,
-[2026-12-28 18:41:08] AppID 10 update started : download 0/15800851152, store 0/0, reuse 0/0, delta 0/0, stage 0/18136647237 
-[2026-12-28 18:41:08] AppID 10 state changed : Update Required,Update Queued,Update Running,Update Started,
-[2026-12-28 18:41:08] AppID 10 App update changed : Running Update,Downloading,Staging,
-[2026-12-28 18:41:08] Downloading 17526 chunks for depot 11 (2896635594008003607)
-[2026-12-28 18:41:20] Current download rate: 210.175 Mbps
-";
-
-    #[test]
-    fn the_log_tells_what_is_running() {
-        let l = log(START);
-        assert_eq!((l.app, l.running, l.had, l.total), (10, true, 0, 15_800_851_152));
-        assert_eq!(l.depots, [Depot { id: 11, manifest: 2896635594008003607, pieces: 17526 }]);
-        for end in [
-            "[x] AppID 10 state changed : Update Required,Update Queued,Update Started, (Suspended)",
-            "[x] AppID 10 state changed : Fully Installed,",
-            "[x] AppID 10 update canceled : Priority (Suspended)",
-            "[x] AppID 10 App update changed : None",
-            "[x] AppID 10 App update changed : Running Update,Downloading,Staging,Stopping,",
-        ] {
-            assert!(!log(&format!("{START}{end}")).running, "{end}");
-        }
-        for on in ["[x] AppID 99 App update changed : None", "[x] AppID 10 App update changed : Running Update,", "", "AppID", "AppID x y", "Downloading", "Downloading 3 chunks for depot", "] "] {
-            assert!(log(&format!("{START}{on}")).running, "{on}");
-        }
-        // Nothing to fetch, nothing to show.
-        assert!(!log("[x] AppID 5 update started : download 0/0, store 0/0").running);
+    fn manifest(flags: u64, down: (u64, u64), stage: (u64, u64)) -> String {
+        format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"10\"\n\t\"name\"\t\t\"Hill Climb\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"BytesToDownload\"\t\t\"{}\"\n\t\"BytesDownloaded\"\t\t\"{}\"\n\t\"BytesToStage\"\t\t\"{}\"\n\t\"BytesStaged\"\t\t\"{}\"\n}}",
+            down.1, down.0, stage.1, stage.0
+        )
     }
     #[test]
-    fn a_pause_is_not_the_end() {
-        let pause = "
-[x] AppID 10 update canceled : Disabled (Suspended)
-[x] AppID 10 App update changed : Running Update,Downloading,Staging,Stopping,
-[x] AppID 10 App update changed : None
-[x] AppID 10 state changed : Update Required,Update Queued,Update Started, (Suspended)
-[x] AppID 10 scheduler finished : staying in schedule (result Suspended, state 0x40a)";
-        let l = log(&format!("{START}{pause}"));
-        assert!(l.paused && !l.running && l.depots.len() == 1);
-        let p = Meter::default().step(&l, 0.0, |_| Some(4_106_151_728), |_| None);
-        assert!(p.paused && p.speed == 0.0 && p.done == 4_106_151_728);
-        // Before it says how much there is, it says that it goes on.
-        let l = log(&format!("{START}{pause}\n[x] AppID 10 state changed : Update Required,Update Queued,Update Running,Update Started,"));
-        assert!(l.running && !l.paused);
-        for end in ["Uninstalled,", "Fully Installed,", "Fully Installed,Update Queued,"] {
-            let l = log(&format!("{START}{pause}\n[x] AppID 10 state changed : {end}"));
-            assert!(!l.running && !l.paused, "{end}");
-        }
+    fn a_download_goes_through_its_steps() {
+        let g = |f, d, s| game(&manifest(f, d, s)).unwrap();
+        let done = g(4, (90, 90), (200, 200));
+        assert_eq!((done.name.as_str(), done.installed, done.load), ("Hill Climb", true, None));
+        assert_eq!(g(1026, (25, 100), (10, 200)).load, Some(Load { part: 0.25, step: Step::Download }));
+        assert!(!g(1026, (25, 100), (10, 200)).installed);
+        // An update to a game that can still be played.
+        assert!(g(4 | 2 | 256 | 1024, (0, 0), (0, 0)).installed);
+        assert_eq!(g(1026, (100, 100), (150, 200)).load, Some(Load { part: 0.75, step: Step::Install }));
+        assert_eq!(g(2 | 512, (50, 100), (0, 200)).load, Some(Load { part: 0.5, step: Step::Paused }));
+        assert_eq!(g(6, (0, 100), (0, 200)).load, None, "an update that has not begun");
     }
     #[test]
-    fn a_manifest_says_what_it_weighs() {
-        fn var(mut n: u64, to: &mut Vec<u8>) {
-            while n > 127 {
-                to.push(n as u8 | 128);
-                n >>= 7;
+    fn what_is_no_game_is_left_out() {
+        assert_eq!(game("\"appid\" \"228980\"\n\"name\" \"Steamworks Common Redistributables\""), None);
+        assert_eq!(game("\"appid\" \"..\\x\"\n\"name\" \"Odd\""), None);
+        assert_eq!(game(""), None);
+    }
+    #[test]
+    fn knows_what_is_being_played() {
+        let game = |id: &str, dir: &str| Game { id: id.into(), dir: dir.into(), ..Default::default() };
+        let own = Game { added: Some(String::new()), exe: r"D:\Own\b.exe".into(), ..game("12884901888033554432", r"D:\Own") };
+        let mut l = Library { games: vec![game("1", r"C:\Common\Łódź"), game("2", r"C:\Common\Łódź 2"), game("3", ""), own], ..Default::default() };
+        assert!(l.playing(&["", r"C:\Common\x.exe", r"D:\Own\other.exe"]).is_empty());
+        assert_eq!(l.playing(&[r"c:\common\łódź 2\bin\x.exe"]), ["2"]);
+        assert_eq!(l.playing(&[r"d:\own\B.exe"]), ["12884901888033554432"]);
+        assert_eq!(l.windows("1", &[(5, r"C:\Common\Łódź\a.exe"), (6, r"C:\Common\Łódź 2\a.exe"), (7, "")]), [5]);
+        l.running = vec!["3".into(), "3000000000".into()];
+        l.games[3].id = ((3000000000u64 << 32) | 0x0200_0000).to_string();
+        assert_eq!(l.playing(&[]), ["3", &l.games[3].id]);
+    }
+    #[test]
+    fn reads_how_long_games_were_played() {
+        let t = r#""UserLocalConfigStore"
+{
+    "Software"
+    {
+        "Valve"
+        {
+            "Steam"
+            {
+                "apps"
+                {
+                    "620"
+                    {
+                        "cloud"
+                        {
+                            "Playtime"  "1"
+                        }
+                        "Playtime"  "125"
+                        "Playtime2wks"  "12"
+                    }
+                    "-1294967296"
+                    {
+                        "Playtime"  "2750"
+                    }
+                }
             }
-            to.push(n as u8);
         }
-        fn part(k: u8, b: &[u8]) -> Vec<u8> {
-            let mut v = vec![k << 3 | 2];
-            var(b.len() as u64, &mut v);
-            v.extend(b);
-            v
+    }
+    "apps"
+    {
+        "620"
+        {
+            "Playtime"  "9"
         }
-        let piece = |n: u8, size: u64| {
-            let mut v = part(1, &[n; 20]);
-            v.push(5 << 3);
-            var(size, &mut v);
-            part(6, &v)
+    }
+}"#;
+        let m = minutes(t);
+        assert_eq!((m.len(), m["620"], m["3000000000"]), (2, 125, 2750));
+        assert!(minutes("}\n}\n\"Playtime\" \"1\"").is_empty());
+    }
+    #[test]
+    fn reads_programs_from_elsewhere() {
+        let text = |k: &str, v: &str| [&[1], k.as_bytes(), &[0], v.as_bytes(), &[0]].concat();
+        let number = |k: &str, v: u32| [&[2], k.as_bytes(), &[0], &v.to_le_bytes()[..]].concat();
+        let list = |k: &str, v: Vec<Vec<u8>>| [&[0], k.as_bytes(), &[0], &v.concat()[..], &[8]].concat();
+        let entry = |n: &str, id: u32, name: &str, hidden: u32| {
+            let tags = list("tags", vec![text("0", "favorite")]);
+            list(
+                n,
+                vec![
+                    number("appid", id),
+                    text("AppName", name),
+                    text("Exe", r#""D:\A b\a.exe""#),
+                    text("StartDir", r#""D:\A b\""#),
+                    text("icon", ""),
+                    number("IsHidden", hidden),
+                    number("LastPlayTime", 1_700_000_000),
+                    tags,
+                ],
+            )
         };
-        // Two files that share a piece.
-        let mut files = part(1, &[part(1, b"a.txt"), piece(1, 1000), piece(2, 500)].concat());
-        files.extend(part(1, &[piece(2, 500), piece(3, 70_000)].concat()));
-        let mut about = vec![0x08, 0xAC, 0x02, 0x12, 2, 9, 9, 0x30];
-        var(71_500, &mut about);
-        about.push(0x38);
-        var(3, &mut about);
-        let mut m = vec![];
-        for (kind, b) in [(0x71F6_17D0u32, &files), (0x1F48_12BE, &about)] {
-            m.extend(kind.to_le_bytes());
-            m.extend((b.len() as u32).to_le_bytes());
-            m.extend(b);
+        let mut file = list("shortcuts", vec![entry("0", 3000000000, "Łódź 3", 0), entry("1", 5, "Secret", 1), entry("2", 7, "Next", 0)]);
+        file.push(8);
+        let v = shortcuts(&file);
+        assert_eq!(v.iter().map(|g| (g.name.as_str(), g.installed, g.played)).collect::<Vec<_>>(), [("Łódź 3", true, 1_700_000_000), ("Next", true, 1_700_000_000)]);
+        assert_eq!((v[0].id.as_str(), Game::art(&v[0].id).as_str(), Game::art("620").as_str()), ("12884901888033554432", "3000000000", "620"));
+        assert_eq!((v[0].dir.as_str(), v[0].added.as_deref()), (r"D:\A b\", Some(r"D:\A b\a.exe")));
+        // Cut off anywhere it still ends well.
+        for n in 0..file.len() {
+            shortcuts(&file[..n]);
         }
-        let w = Weights::read(&m).unwrap();
-        assert_eq!((w.bytes, w.pieces, w.each.len()), (71_500, 3, 3));
-        let entry = |n: u8| [[n; 20].as_slice(), &[4, 1, 0, 0]].concat();
-        assert_eq!(w.arrived(&[entry(3), entry(1)].concat()), 71_000);
-        assert_eq!(w.arrived(&[entry(9), entry(2), vec![2; 11]].concat()), 500);
-        assert_eq!(w.arrived(&[]), 0);
-        for cut in 0..m.len() {
-            assert_eq!(Weights::read(&m[..cut]), None);
-        }
-        assert_eq!(Weights::read(&[0xff; 64]), None);
     }
     #[test]
-    fn bytes_become_a_speed() {
-        const EACH: u64 = 901_566;
-        let l = log(START);
-        let of = |_: &Depot| Some(15_800_851_152);
-        let mut m = Meter::default();
-        let mut last = Progress::default();
-        for s in 0..60 {
-            last = m.step(&l, s as f64, |_| Some(s / 2 * 64 * EACH), of);
-        }
-        assert!((last.speed / 28_850_000.0 - 1.0).abs() < 0.08, "{}", last.speed);
-        assert!((last.part() - 29.0 * 64.0 / 17526.0).abs() < 1e-3);
-        assert!((400..=560).contains(&last.left().unwrap()), "{:?}", last.left());
-        // Heaps every two or three seconds, looked at every two: the speed does not jump about.
-        let (mut u, mut low, mut high) = (Meter::default(), f64::MAX, 0.0f64);
-        for s in (0..120).step_by(2) {
-            let p = u.step(&l, s as f64, |_| Some((s as f64 / 2.3) as u64 * 72 * EACH), of);
-            if s > 20 {
-                (low, high) = (low.min(p.speed), high.max(p.speed));
-            }
-        }
-        assert!(high / low < 1.3, "{low} {high}");
-        // And it stops when nothing comes.
-        let mut speed = f64::MAX;
-        for s in (120..160).step_by(2) {
-            speed = u.step(&l, s as f64, |_| Some(51 * 72 * EACH), of).speed;
-        }
-        assert_eq!(speed, 0.0);
-        let end = m.step(&l, 60.0, |_| Some(15_800_851_152), of);
-        assert_eq!((end.done, end.part()), (end.total, 1.0));
-        // It never goes back.
-        assert_eq!(m.step(&l, 61.0, |_| None, of).done, end.total);
+    fn reads_favourites() {
+        let j = r#"[["user-collections.hidden",{"key":"user-collections.hidden","value":"{\"added\":[7]}"}],
+            ["user-collections.favorite",{"key":"user-collections.favorite","timestamp":1,"value":"{\"id\":\"favorite\",\"added\":[620,10],\"removed\":[]}"}]]"#;
+        assert_eq!(favourites(j), ["620", "10"]);
+        assert!(favourites(&j.replace("\"timestamp\":1", "\"is_deleted\":true")).is_empty());
+        assert!(favourites("").is_empty() && favourites("[[1],2]").is_empty());
     }
     #[test]
-    fn going_on_counts_what_was_there() {
-        let l = log("[x] AppID 10 update started : download 6000/10000, store 0/0\n[x] Downloading 40 chunks for depot 11 (5)");
-        let of = |_: &Depot| Some(4000);
-        // The entries from before are still there, or it has begun another list.
-        assert_eq!(Meter::default().step(&l, 0.0, |_| Some(6100), of).done, 6100);
-        let mut m = Meter::default();
-        assert_eq!(m.step(&l, 0.0, |_| Some(100), of).done, 6100);
-        assert_eq!(m.step(&l, 1.0, |_| Some(3900), of).done, 9900);
-        // The next depot begins; the one before is complete and its list may be gone.
-        let l = log("[x] AppID 10 update started : download 0/10000, store 0/0\n[x] Downloading 40 chunks for depot 11 (5)\n[x] Downloading 60 chunks for depot 12 (6)");
-        assert_eq!(Meter::default().step(&l, 0.0, |d| (d == 12).then_some(1000), of).done, 5000);
+    fn reads_the_own_status() {
+        let t = "\t\"FriendStoreLocalPrefs_5\"\t\t\"{\\\"ePersonaState\\\":7,\\\"strNonFriendsAllowedToMsg\\\":\\\"\\\"}\"";
+        assert_eq!(status(t, 5), Some(Status::Invisible));
+        assert_eq!(status(&t.replace(":7", ":3"), 5), Some(Status::Away));
+        assert_eq!(status(t, 6), None, "somebody else's");
+        assert_eq!(status(&t.replace(":7", ":99"), 5), None);
+    }
+    #[test]
+    fn upright_covers_come_first() {
+        let mut v = ["library_hero.jpg", "header.jpg", "logo.png", "library_600x900.jpg", "library_capsule_polish.jpg", "library_capsule.txt"];
+        v.sort_by_key(|f| cover(f).unwrap_or(99));
+        assert_eq!(v[..3], ["library_capsule_polish.jpg", "library_600x900.jpg", "header.jpg"]);
+        assert_eq!(cover("library_hero_blur.jpg"), None);
+        assert!(banner("library_header_polish.jpg") < banner("header.jpg") && banner("library_600x900.jpg").is_none());
+    }
+    #[test]
+    fn the_order_of_the_user_comes_first() {
+        let cfg = |order: &[&str], favourites_only| SteamCfg { order: order.iter().map(|s| s.to_string()).collect(), favourites_only, ..Default::default() };
+        let g = |id: &str, name: &str, favourite| Game { id: id.into(), name: name.into(), installed: true, favourite, ..Default::default() };
+        let mut all = vec![g("1", "Zoo", false), g("2", "Érable", false), g("3", "Maze", true), g("4", "Fox", false)];
+        let ids = |v: Vec<&Game>| v.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(arranged(&all, &cfg(&[], false))), ["3", "2", "4", "1"]);
+        assert_eq!(ids(arranged(&all, &cfg(&["1", "9", "4"], false))), ["1", "4", "3", "2"]);
+        assert_eq!(ids(arranged(&all, &cfg(&[], true))), ["3"]);
+        all[3].load = Some(Load { part: 0.1, step: Step::Download });
+        assert_eq!(ids(arranged(&all, &cfg(&[], true))), ["3", "4"], "a download is not hidden");
+        let hidden = SteamCfg { hidden: vec!["2".into(), "4".into()], ..Default::default() };
+        assert_eq!(ids(arranged(&all, &hidden)), ["3", "1"], "unless the user hides it");
+    }
+    #[test]
+    fn what_was_played_last_comes_first() {
+        let day = 86400;
+        let g = |id: &str, ago: i64, installed| Game { id: id.into(), installed, played: 1000 * day - ago * day, ..Default::default() };
+        let all = [g("1", 5, true), g("2", 1, true), g("3", 90, true), g("4", 0, false), Game { installed: true, ..Default::default() }];
+        let v = recent(&all.iter().collect::<Vec<_>>(), 1000 * day);
+        assert_eq!(v.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["2", "1"]);
+        let g = game("\"appid\" \"7\"\n\"name\" \"A\"\n\"installdir\" \"A B\"\n\"LastPlayed\" \"1700000000\"").unwrap();
+        assert_eq!((g.played, g.dir.as_str()), (1_700_000_000, "A B"));
+    }
+    #[test]
+    fn the_island_tells_about_what_moves() {
+        let g = |id: &str, part, step| Game { id: id.into(), load: Some(Load { part, step }), ..Default::default() };
+        let v = [g("1", 0.9, Step::Paused), g("2", 0.2, Step::Download), g("3", 0.4, Step::Download), Game::default()];
+        assert_eq!(current(&v).unwrap().0.id, "3");
+        assert_eq!(current(&v[..1]).unwrap().0.id, "1");
+        assert!(current(&v[3..]).is_none());
     }
 }

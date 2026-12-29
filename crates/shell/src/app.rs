@@ -27,11 +27,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+const BATTERY_REFRESH: Duration = Duration::from_secs(30);
 
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,14 +74,16 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    PeripheralBatteries,
     Weather,
     Calendars,
     Github,
     Limits,
     Widgets,
     Mouse,
-    Steam,
+    Download,
     Agents,
+    Steam,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -96,6 +100,8 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Animates the hover-only music controls fading into the pill.
+    PillHover,
 }
 
 struct TrayMenu {
@@ -141,6 +147,7 @@ pub struct Services {
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
+    pub peripheral_batteries: SyncSender<()>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
@@ -186,6 +193,7 @@ pub struct App {
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
+    batteries_due: Instant,
     pub dictation: Option<os::speech::Dictation>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
@@ -212,11 +220,13 @@ pub struct App {
     pub before: isize,
     active: bool,
     tray_menu: Option<TrayMenu>,
+    pill_anim: Option<(Instant, f32, f32)>,
     passing: Option<Passing>,
     // The world outside.
-    /// Screens covered by something that is full screen, and those where a window reaches the bar.
+    /// Screens covered by something that is full screen, those where a window reaches the bar, and those with a maximized window.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
+    maximized: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     /// When a panel with live glass was last open, or about to be.
@@ -236,6 +246,8 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    /// Most-recently-used window order (front first), preserved across Win+D and minimize.
+    pub mru: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -253,10 +265,16 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
+    /// Whether somebody listens to the changes of Steam already.
+    steam_watched: bool,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Last Explorer `Taskband` pin snapshot, used to sync live Explorer "Pin to taskbar" changes.
+    explorer_pins: Option<Vec<String>>,
+    /// Last Windows 11 Start menu pin snapshot (`Export-StartLayout`), used to sync "Pin to Start".
+    explorer_start_pins: Option<Vec<String>>,
     quit: bool,
 }
 
@@ -294,6 +312,7 @@ impl App {
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
+            peripheral_batteries: os::peripherals::start(link.post(Msg::PeripheralBatteries)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
@@ -318,6 +337,7 @@ impl App {
             raw_walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
+            batteries_due: Instant::now(),
             dictation: None,
             hover: None,
             pointer: None,
@@ -335,8 +355,10 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            pill_anim: None,
             covered: vec![],
             reached: vec![],
+            maximized: vec![],
             revealed: None,
             glass_used: None,
             stats_at: None,
@@ -349,6 +371,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            mru: vec![],
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -359,8 +382,11 @@ impl App {
             notif_since: Instant::now(),
             apps_at: None,
             apps_again: vec![],
+            steam_watched: false,
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            explorer_pins: None,
+            explorer_start_pins: None,
             quit: false,
         };
         a.tidy();
@@ -378,16 +404,19 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::apps::watch_pins(a.link.post(Msg::Pins));
+        os::apps::watch_start_pins(a.link.post(Msg::StartPins));
         os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
+        a.follow_steam();
         a.wallpaper();
         if a.effective_material() == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
             a.after(Tick::Glass, 16);
         }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Steam, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Download, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -479,6 +508,16 @@ impl App {
             }
         }
         let now = Instant::now();
+        if self.live_glass() {
+            let opened = jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect());
+            if opened {
+                // Nothing of it is on the screen before the next message, so it can start with the right picture.
+                jobs::await_glass();
+                while let Ok(m) = self.rx.try_recv() {
+                    self.message(m);
+                }
+            }
+        }
         let mut next = None::<Instant>;
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
@@ -578,8 +617,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(Island::measures) || bar && self.st.cfg.bar.order.iter().any(|i| i.measures());
         if stats && !self.waiting(Tick::Stats) {
             // At once if the bar was away, so that the numbers and lists are there before anyone looks for them.
             let every = Duration::from_millis(if widget.is_some() { 1000 } else { 2000 });
@@ -588,13 +626,22 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        // The second hand: a running timer, or a song that is being looked at.
+        if self.wants_batteries() {
+            self.at(Tick::PeripheralBatteries, self.batteries_due);
+        } else {
+            self.cancel(Tick::PeripheralBatteries);
+        }
+        // The second hand: a running timer, seconds on the clock, or a song that is being looked at.
         let watched = self.shows_song_time();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let show_secs = self.st.cfg.general.clock_seconds && self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+        } else if show_secs {
+            let ms = 1000 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis() as u64 + 10;
+            self.after(Tick::Second, ms);
         } else if (watched || bar && self.st.cfg.home.beside == Beside::Playback && self.st.pill(self.st.main) == Pill::Media) && playing {
             self.after(Tick::Second, 1000);
         }
@@ -622,6 +669,11 @@ impl App {
         }
     }
 
+    fn wants_batteries(&self) -> bool {
+        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        matches!(self.panel(), Some(What::Quick(Quick::Power) | What::Widget(Island::Batteries))) || bar && self.st.cfg.bar.order.contains(&Island::Batteries)
+    }
+
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Minute => {
@@ -634,6 +686,13 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.cfg.general.clock_seconds {
+                    let now = util::local_now();
+                    if now != self.st.now {
+                        self.st.now = now;
+                        self.dirty |= topic::CLOCK;
+                    }
                 }
                 let lyrics_tick = self.st.cfg.home.lyrics && self.st.track.as_ref().is_some_and(|t| t.playing) && self.st.lyrics.is_some();
                 if lyrics_tick {
@@ -654,7 +713,10 @@ impl App {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     gpu: shows(Island::Gpu),
+                    // Also behind the other tab, so that it is there when that is turned to.
+                    card: widget == Some(Island::Gpu),
                     top: [Island::Memory, Island::Cpu, Island::Gpu].into_iter().any(shows),
+                    net_apps: widget == Some(Island::Network),
                 };
                 let _ = self.to.stats.send(ask);
             }
@@ -748,6 +810,11 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
+            Tick::Steam => {
+                if self.st.cfg.bar.order.contains(&Island::Steam) {
+                    jobs::steam(&self.link);
+                }
+            }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -799,6 +866,17 @@ impl App {
                     self.after(Tick::Widgets, mins as u64 * 60_000);
                 }
             }
+            Tick::PeripheralBatteries => {
+                if self.wants_batteries() {
+                    let now = Instant::now();
+                    if now >= self.batteries_due + BATTERY_REFRESH && self.st.peripheral_batteries.take().is_some() {
+                        self.dirty |= topic::PERIPHERALS;
+                    }
+                    let _ = self.to.peripheral_batteries.try_send(());
+                    self.batteries_due = now + BATTERY_REFRESH;
+                    self.at(Tick::PeripheralBatteries, self.batteries_due);
+                }
+            }
             Tick::Mouse => {
                 if self.st.cfg.bar.mouse_battery {
                     jobs::mouse(&self.link);
@@ -809,8 +887,8 @@ impl App {
                 }
             }
             // The answer asks for the next look.
-            Tick::Steam if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::steam(&self.link),
-            Tick::Steam => (self.st.steam, self.st.steam_picture) = (None, None),
+            Tick::Download if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::download(&self.link),
+            Tick::Download => (self.st.download, self.st.download_picture) = (None, None),
             Tick::Agents => {
                 if self.st.t3_chat.copied.is_some_and(|(_, until)| Instant::now() >= until) {
                     self.st.t3_chat.copied = None;
@@ -837,7 +915,7 @@ impl App {
                 }
             }
             Tick::Update => {
-                if smooth_core::release::UPDATES && self.st.cfg.general.updates && !self.st.update.busy() {
+                if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
                     self.after(Tick::Update, LOOK);
                 }
@@ -857,6 +935,8 @@ impl App {
                         self.raw_walls.clear();
                         jobs::glass_from_scratch();
                         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+                    } else {
+                        smooth_compose::liquid_gpu::LiquidGpu::rest();
                     }
                     self.gfx.trim();
                     util::give_back();
@@ -870,6 +950,24 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::PillHover => {
+                if let Some((start, from, to)) = self.pill_anim {
+                    const DUR: f32 = 0.22;
+                    let t = (start.elapsed().as_secs_f32() / DUR).clamp(0.0, 1.0);
+                    // Smooth cubic ease-out.
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    self.st.pill_btn_alpha = from + (to - from) * eased;
+                    if t >= 1.0 {
+                        self.st.pill_btn_alpha = to;
+                        self.pill_anim = None;
+                    } else {
+                        self.after(Tick::PillHover, 16);
+                    }
+                    if self.st.pill(self.st.main) == Pill::Media {
+                        self.dirty |= topic::PILL;
+                    }
+                }
+            }
         }
     }
 
@@ -972,7 +1070,7 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Drop(h, at, files, text) => self.dropped(h, at, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1071,8 +1169,13 @@ impl App {
     /// Another window came to the front.
     fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
-        if self.screens.iter().any(|s| s.input == h) || h == 0 {
+        if self.screens.iter().any(|s| s.input == h) || h == 0 || wins::is_desktop(h) || wins::shell_overlay(h) {
             return;
+        }
+        let usable = self.st.wins.iter().any(|w| w.hwnd == h && !w.minimized) && !wins::desktop_above(h);
+        if usable {
+            self.mru.retain(|&x| x != h);
+            self.mru.insert(0, h);
         }
         if self.st.active != h {
             self.screen_time();
@@ -1158,6 +1261,12 @@ impl App {
                     self.dirty |= topic::NET;
                 }
             }
+            Msg::PeripheralBatteries(devices) => {
+                if st.peripheral_batteries.as_ref() != Some(&devices) {
+                    st.peripheral_batteries = Some(devices);
+                    self.dirty |= topic::PERIPHERALS;
+                }
+            }
             Msg::Screens(v) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
@@ -1201,7 +1310,10 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, card, net_apps) => {
+                if card.is_some() {
+                    st.card = card;
+                }
                 st.cpu.push_back(s.cpu);
                 st.gpu.push_back(s.gpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
@@ -1220,15 +1332,32 @@ impl App {
                     t.iter().for_each(|p| drop(st.icon(&p.exe)));
                     st.top = t;
                 }
+                if let Some(n) = net_apps {
+                    st.net_apps = n;
+                }
                 self.dirty |= topic::STATS;
+            }
+            Msg::MemoryCleaned(res) => {
+                st.cleaning_memory = false;
+                st.stats.mem_used = res.mem_used;
+                st.stats.mem_total = res.mem_total;
+                self.dirty |= topic::STATS;
+                let msg = if res.freed > 0 { format!("Freed {}", crate::ui::bytes(res.freed)) } else { "Already optimized".to_string() };
+                self.say("Memory cleaned", &msg);
+                self.after(Tick::Stats, 100);
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
+            Msg::Clicked { id, app, front, told } => self.clicked(id, &app, front, told),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+                }
+                // A cover that was looked at again is mostly the same, and then there is nothing to draw.
+                if crate::icons::of_game(&k) && st.icons.borrow().get(&k).is_some_and(|b| b.as_ref().map(|b| &b.bgra) == p.as_ref().map(|p| &p.bgra)) {
+                    return;
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
@@ -1250,6 +1379,20 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+            }
+            Msg::Steam(l) => {
+                if st.steam != l {
+                    st.steam = l;
+                    self.dirty |= topic::STEAM;
+                    self.see_games();
+                }
+                self.fetch_covers(false);
+            }
+            // During a download there are many of these, and one look a second is enough.
+            Msg::SteamChanged => {
+                if st.cfg.bar.order.contains(&Island::Steam) && !self.waiting(Tick::Steam) {
+                    self.after(Tick::Steam, 1000);
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1276,10 +1419,83 @@ impl App {
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
             Msg::Pins(v) => {
+                let raw_new: Vec<String> = v.iter().map(|p| p.id.clone()).collect();
+                let prev_explorer = self.explorer_pins.replace(raw_new);
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
                 self.mend_pins();
+                // Sync newly added/removed Explorer right-click "Pin to taskbar" changes into custom pins.
+                if let (Some(prev), Some(mut cur)) = (prev_explorer, self.st.cfg.bar.pins.clone()) {
+                    let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+                    let mend_one = |id: &str| smooth_core::tasks::mend(&[id.to_string()], &self.st.shortcuts, &apps).into_iter().next().unwrap_or_else(|| id.to_string());
+                    let prev_mended: Vec<String> = smooth_core::tasks::mend(&prev, &self.st.shortcuts, &apps);
+                    let now_mended: Vec<String> = self.st.taskbar_pins.clone();
+                    let mut changed = false;
+                    let mut last_added = String::new();
+                    for id in &now_mended {
+                        if !prev_mended.contains(id) && !cur.contains(id) {
+                            let m = mend_one(id);
+                            if !cur.contains(&m) {
+                                last_added = self.st.app_name(&m);
+                                cur.push(m);
+                                changed = true;
+                            }
+                        }
+                    }
+                    for id in &prev_mended {
+                        if !now_mended.contains(id) {
+                            let before = cur.len();
+                            cur.retain(|x| x != id);
+                            changed |= cur.len() != before;
+                        }
+                    }
+                    if changed {
+                        self.set(|c| c.bar.pins = Some(cur));
+                        if !last_added.is_empty() {
+                            self.say(tr("Pin to the bar"), &last_added);
+                        }
+                    }
+                }
                 self.windows();
+            }
+            Msg::StartPins(v) => {
+                // Resolve each StartLayout entry (AUMID or `.lnk`) into Smooth's canonical app ID.
+                let resolved: Vec<String> = v
+                    .iter()
+                    .filter_map(|raw| {
+                        if raw.contains(":\\") {
+                            os::apps::resolve_pin(raw, &self.st.apps)
+                        } else {
+                            self.st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(raw)).map(|a| a.id.clone()).or_else(|| Some(raw.clone()))
+                        }
+                    })
+                    .collect();
+                let prev = self.explorer_start_pins.replace(resolved.clone());
+                if let Some(prev) = prev {
+                    let mut cur = crate::views::start::pinned(&self.st);
+                    let mut changed = false;
+                    let mut last_added = String::new();
+                    for id in &resolved {
+                        if !prev.iter().any(|p| p.eq_ignore_ascii_case(id)) && !cur.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+                            last_added = self.st.app_name(id);
+                            cur.push(id.clone());
+                            changed = true;
+                        }
+                    }
+                    for id in &prev {
+                        if !resolved.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+                            let before = cur.len();
+                            cur.retain(|p| !p.eq_ignore_ascii_case(id));
+                            changed |= cur.len() != before;
+                        }
+                    }
+                    if changed {
+                        self.set(|c| c.bar.start_pins = Some(cur));
+                        if !last_added.is_empty() {
+                            self.say(tr("Pin to Start"), &last_added);
+                        }
+                    }
+                }
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
@@ -1292,7 +1508,7 @@ impl App {
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
+                    st.results.extend(v.iter().map(|f| crate::search::file_hit_for(&q, f)));
                     crate::search::sort(&mut st.results);
                     self.dirty |= topic::SEARCH;
                 }
@@ -1331,26 +1547,26 @@ impl App {
                 st.readings = v;
                 self.dirty |= topic::ALL;
             }
-            Msg::Steam(p, picture) => {
+            Msg::Download(p, picture) => {
                 match picture {
-                    Some(p) if st.steam_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
-                    p => st.steam_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
+                    Some(p) if st.download_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
+                    p => st.download_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
                 }
-                if st.steam.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
-                    st.steam_speeds.clear();
+                if st.download.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
+                    st.download_speeds.clear();
                 }
                 if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0) {
-                    st.steam_speeds.push_back(p.speed as f32);
-                    if st.steam_speeds.len() > 90 {
-                        st.steam_speeds.pop_front();
+                    st.download_speeds.push_back(p.speed as f32);
+                    if st.download_speeds.len() > 90 {
+                        st.download_speeds.pop_front();
                     }
                 }
-                if st.steam != p || p.is_some() {
-                    st.steam = p;
+                if st.download != p || p.is_some() {
+                    st.download = p;
                     self.dirty |= topic::STEAM;
                 }
                 let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-                self.after(Tick::Steam, if self.st.steam.is_some() && seen { 2000 } else { 6000 });
+                self.after(Tick::Download, if self.st.download.is_some() && seen { 2000 } else { 6000 });
             }
             Msg::Mouse(m) => {
                 match m {
@@ -1502,12 +1718,12 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::GlassFrame(frames) => {
+            Msg::GlassFrame(pieces) => {
                 jobs::glass_frame_done();
                 if self.effective_material() != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
                     return;
                 }
-                for jobs::GlassPiece { screen: id, at, p } in frames {
+                for jobs::GlassPiece { screen: id, at, p } in pieces {
                     let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) else { continue };
                     let Some(at) = at else {
                         let bmp = Bitmap::new(p.w, p.h, p.bgra);
@@ -1536,8 +1752,10 @@ impl App {
                 }
             }
             Msg::WallpaperChanged => {
-                self.after(Tick::Wallpaper, 150);
-                jobs::wallpapers(&self.link);
+                if self.st.cfg.bar.wallpaper_engine {
+                    self.after(Tick::Wallpaper, 150);
+                    jobs::wallpapers(&self.link, true);
+                }
             }
             Msg::Wallpapers(v, active, recent, installed, running) => {
                 st.wallpapers = v;
@@ -1675,6 +1893,11 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        let fine = self.screens.iter().map(|s| (s.scale * 100.0).round() as i32).max().unwrap_or(100);
+        if crate::icons::FINE.swap(fine, Relaxed) != fine {
+            self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
+        }
+        self.fetch_covers(false);
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -1707,6 +1930,9 @@ impl App {
     }
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
+        self.st.pill_hover = false;
+        self.st.pill_btn_alpha = 0.0;
+        self.pill_anim = None;
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1785,6 +2011,16 @@ impl App {
         }
     }
 
+    /// Read the library of Steam and hear of its changes, once somebody wants to see it.
+    fn follow_steam(&mut self) {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return;
+        }
+        if !std::mem::replace(&mut self.steam_watched, true) {
+            os::steam::watch(self.link.post(|()| Msg::SteamChanged));
+        }
+        self.after(Tick::Steam, 0);
+    }
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1818,6 +2054,35 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+    }
+
+    /// Which games are being played now.
+    /// The covers that the Steam panel opens with, on the screen that shows most of them.
+    pub fn first_covers(&self) -> Vec<String> {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return vec![];
+        }
+        self.screens.iter().map(|s| crate::views::steam::first(&self.st, s.ctx)).max_by_key(|v| v.len()).unwrap_or_default()
+    }
+    /// Have them there before anybody opens it. With `again` also those that are, as Steam or the user may have changed them.
+    fn fetch_covers(&mut self, again: bool) {
+        for k in self.first_covers() {
+            let there = self.st.icons.borrow().contains_key(&k);
+            if !there {
+                self.st.icons.borrow_mut().insert(k.clone(), None);
+            }
+            if !there || again {
+                self.to.loader.load(k, None);
+            }
+        }
+    }
+    fn see_games(&mut self) {
+        let exes: Vec<&str> = self.st.wins.iter().map(|w| w.exe.as_str()).collect();
+        let playing = self.st.steam.playing(&exes);
+        if playing != self.st.playing {
+            self.st.playing = playing;
+            self.dirty |= topic::STEAM;
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1862,7 +2127,9 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        self.mru.retain(|h| list.iter().any(|w| w.hwnd == *h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.see_games();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1881,6 +2148,7 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let mut maximized: Vec<isize> = vec![];
         let on_desktop = wins::is_desktop(front);
         self.reached.clear();
         for s in &self.screens {
@@ -1895,6 +2163,10 @@ impl App {
             let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
             if front_covered || top_covered {
                 covered.push(s.m.id);
+            } else if self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && !wins::desktop_above(w.hwnd) && wins::maximized(w.hwnd, s.m.id)) {
+                // Rely on actual Z-order (`desktop_above`) instead of `desk_here`, so clicking the empty
+                // taskbar space (which focuses Explorer's Shell_TrayWnd) doesn't fade the backdrop back.
+                maximized.push(s.m.id);
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -1928,6 +2200,7 @@ impl App {
             }
         }
         self.covered = covered;
+        self.maximized = maximized;
         self.sync_fullscreen_material();
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
@@ -1987,6 +2260,14 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        self.sync_maximized_shade(false);
+    }
+    fn sync_maximized_shade(&mut self, instant: bool) {
+        let base = self.st.cfg.bar.maximized_shade.clamp(0.0, 1.0);
+        for s in &mut self.screens {
+            let on = base > 0.001 && s.side == Side::Here && !self.covered.contains(&s.m.id) && self.maximized.contains(&s.m.id);
+            s.set_maximized_shade(if on { base } else { 0.0 }, self.motion, instant);
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -2088,19 +2369,19 @@ impl App {
         });
         let island = match &what {
             _ if at.is_some() => at.unwrap(),
-            What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            What::Widget(i) => self.st.host(*i, monitor),
+            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
+            What::Start if crate::overlay::floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !crate::overlay::floats(&self.st, &what) {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
-            let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
+            let target = &crate::views::bar::button_of(&self.st, &what);
             let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
@@ -2166,7 +2447,8 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
+            What::Home | What::Calendar => {
+                self.st.month |= *w == What::Calendar;
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
             }
@@ -2185,7 +2467,7 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
             What::Widget(Island::Ai) => {
                 self.after(Tick::Limits, 0);
                 let here = self.st.cfg.ai.chat && smooth_platform::agents::installed();
@@ -2201,11 +2483,18 @@ impl App {
                     self.set_field(Some(Field::T3Chat));
                 }
             }
+            What::Widget(Island::Steam) => {
+                // Steam may have fetched a cover since it was looked for.
+                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
+                self.fetch_covers(true);
+                self.after(Tick::Steam, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
+                self.st.net_apps.clear();
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
@@ -2213,6 +2502,8 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                let hex = smooth_core::color::Color::parse(&c.look.accent).unwrap_or(self.st.accent).hex().to_uppercase();
+                self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex));
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
@@ -2338,6 +2629,15 @@ impl App {
         if self.st.cfg.alerts.agents != Agents::Off && self.st.t3().is_some_and(|a| a.id == self.st.sender(&n)) {
             return;
         }
+        if self.st.cfg.alerts.sound && !self.quiet() {
+            notify::play_sound();
+        }
+        if n.link.is_none() && n.words.is_some() && !n.aumid.is_empty() {
+            let (aumid, app) = (n.aumid.clone(), self.st.sender(&n));
+            util::thread("prepare", move || {
+                notify::prepare(&aumid, &app);
+            });
+        }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
@@ -2360,7 +2660,7 @@ impl App {
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, words: None };
         crate::uia::announce(self, &format!("{title} {body}"));
         if self.st.cfg.alerts.island {
             self.show_island(Toast { note: n, until: Instant::now() + secs, to: To::Sender }, secs);
@@ -2462,6 +2762,26 @@ impl App {
         self.schedule_island_tick();
         self.look_around();
         self.dirty |= topic::NOTES;
+    }
+    /// Smoothly fade the pill's hover-only music controls in or out.
+    pub fn set_pill_hover(&mut self, on: bool) {
+        // With buttons that are always there, none have to come.
+        let on = on && self.st.cfg.home.beside == Beside::Wave;
+        if on == self.st.pill_hover {
+            return;
+        }
+        self.st.pill_hover = on;
+        let to = if on { 1.0 } else { 0.0 };
+        if self.motion.reduced || self.st.pill(self.st.main) != Pill::Media {
+            self.pill_anim = None;
+            self.st.pill_btn_alpha = to;
+            if self.st.pill(self.st.main) == Pill::Media {
+                self.dirty |= topic::PILL;
+            }
+            return;
+        }
+        self.pill_anim = Some((Instant::now(), self.st.pill_btn_alpha, to));
+        self.after(Tick::PillHover, 16);
     }
     fn schedule_island_tick(&mut self) {
         self.cancel(Tick::NotifIsland);
@@ -2574,7 +2894,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, words: None });
                 }
             }
         }
@@ -2667,7 +2987,7 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
-        if smooth_core::release::UPDATES && !self.st.update.busy() {
+        if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
@@ -2744,6 +3064,9 @@ impl App {
             stripped_was.glass_splay = now.look.glass_splay;
             stripped_was.glass_border = now.look.glass_border;
             let liquid_only = was.general.language == now.general.language && stripped_was == now.look && self.effective_material() == smooth_core::config::Material::Glass;
+            let mut no_accent_was = was.look.clone();
+            no_accent_was.accent = now.look.accent.clone();
+            let accent_only = was.general.language == now.general.language && no_accent_was == now.look;
             if liquid_only {
                 let liq = smooth_compose::Liquid {
                     refraction: now.look.glass_refraction,
@@ -2759,6 +3082,10 @@ impl App {
                     s.update_liquid(liq);
                 }
                 self.dirty |= topic::VIEW;
+            } else if accent_only {
+                // Update accent palette live without tearing down/rebuilding Glass layers or backdrops.
+                self.look();
+                self.dirty = topic::ALL;
             } else {
                 if was.look.font != now.look.font {
                     self.gfx.shared.set_family(&now.look.font);
@@ -2780,6 +3107,16 @@ impl App {
         }
         if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
             self.sync_fullscreen_material();
+        }
+        if was.general.clock_seconds != now.general.clock_seconds {
+            self.st.now = util::local_now();
+            self.dirty |= topic::CLOCK;
+            if now.general.clock_seconds {
+                self.after(Tick::Second, 0);
+            }
+        }
+        if (was.bar.maximized_shade - now.bar.maximized_shade).abs() > f32::EPSILON {
+            self.sync_maximized_shade(true);
         }
         if was.home.prefer_spotify != now.home.prefer_spotify {
             let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));
@@ -2836,10 +3173,14 @@ impl App {
             self.after(Tick::Widgets, 0);
         }
         if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Steam) != was.bar.order.contains(&Island::Steam) {
-            self.after(Tick::Steam, 0);
+            self.after(Tick::Download, 0);
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);
+        }
+        if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.st.wall_tab = WallTab::All;
+            jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
         }
         if was.home.lyrics != now.home.lyrics {
             self.st.lyrics = None;
@@ -2869,6 +3210,9 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.order != now.bar.order && !was.bar.order.contains(&Island::Steam) {
+            self.follow_steam();
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.swell != now.bar.swell || was.bar.icon_size != now.bar.icon_size || was.look.logo != now.look.logo {
             self.after(Tick::Restyle, 0);

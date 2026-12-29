@@ -16,6 +16,7 @@ pub enum Key {
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
     Quick,
+    SystemMenu,
     /// Win+N: the notifications in the home panel.
     Notifications,
     Tray,
@@ -277,6 +278,7 @@ impl Machine {
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
+                    0x58 if !self.shift => Some(Key::SystemMenu),
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
@@ -535,6 +537,17 @@ mod tests {
         // With nothing to show here, it stays with Windows.
         let v = run(&mut Machine::default(), &On { notes: false, ..ALL }, &[(LWIN, true), (0x4E, true), (0x4E, false), (LWIN, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn win_x_opens_once_and_leaves_win_tab_to_windows() {
+        for win in [LWIN, VK_RWIN.0] {
+            let press = [(win, true), (VK_X.0, true), (VK_X.0, true), (VK_X.0, false), (win, false)];
+            let v = run(&mut Machine::default(), &ALL, &press);
+            assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::SystemMenu) });
+            assert!(v[2].swallow && v[3].swallow && v[2..].iter().all(|v| v.key.is_none()));
+            let task_view = [(win, true), (TAB, true), (TAB, false), (win, false)];
+            assert!(run(&mut Machine::default(), &ALL, &task_view).iter().all(|v| *v == Verdict::default()));
+        }
     }
     #[test]
     fn what_was_copied() {

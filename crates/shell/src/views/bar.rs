@@ -5,6 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::parts::Growth;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::battery::{DeviceKind, Peripheral};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Beside, Count, Detail, DiskShows, Edge, Island, Rate, Ring};
 use smooth_core::date::{countdown, minutes, Date};
@@ -85,6 +86,8 @@ struct Flow<'u, 'a, 'p> {
 pub struct Part {
     pub x: f32,
     pub w: f32,
+    /// Whether its panel is open.
+    pub open: bool,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
@@ -125,7 +128,7 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
-    if let Some(whole) = whole(st, ctx.monitor, i) {
+    if let Some(whole) = whole(st, ctx.monitor, i).filter(|_| !super::keeps_row(st, ctx.monitor, i)) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
@@ -136,28 +139,50 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Ai if st.cfg.ai.detail == Detail::Rings || (st.cfg.ai.detail == Detail::Accounts && (!st.cfg.ai.names || !st.cfg.ai.numbers || st.cfg.ai.rings == Ring::Dual)) => {
                 Some(s.detail.clone())
             }
-            Island::ShowDesktop => Some(s.label.clone()),
-            Island::Steam => Some(s.detail.clone()),
+            Island::Batteries if !s.detail.is_empty() => Some(s.detail.clone()),
+            Island::Batteries | Island::ShowDesktop => Some(s.label.clone()),
+            Island::Steam => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             _ => None,
         };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, open: None, parts: vec![], only: None }, st, ctx, i);
 }
-/// The buttons of the island with the time, which stay while one of their panels is open.
-pub fn buttons(st: &State, sh: &Shared, ctx: Ctx) -> Vec<Part> {
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, open: None, parts: vec![], only: None };
-    island(&mut f, st, ctx, Island::Status);
+/// The buttons of an island that has several, which stay while one of their panels is open.
+pub fn buttons(st: &State, sh: &Shared, ctx: Ctx, i: Island, open: Option<&What>) -> Vec<Part> {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, open, parts: vec![], only: None };
+    island(&mut f, st, ctx, i);
     f.parts
 }
-/// The part of any further room that is left of button `i` out of `n`: they spread over all of it, from end to end.
-pub fn spread(i: usize, n: usize) -> f32 {
-    i as f32 / (n.max(2) - 1) as f32
+/// How far the buttons are from the edge of the panel, in a capsule of their own.
+pub const LIFT: f32 = 6.0;
+/// What lies behind the buttons while the island is a panel.
+pub fn capsule(ui: &mut Ui) {
+    let a = ui.p.area();
+    ui.p.fill(a, a.h / 2.0, ui.c.card);
+}
+/// The button of that island a panel belongs to, by what it opens.
+pub fn button_of(st: &State, w: &What) -> What {
+    match w {
+        What::Quick(Quick::Power) if st.battery.is_some() => w.clone(),
+        What::Quick(Quick::Sound) => w.clone(),
+        What::Quick(_) => What::Quick(Quick::Main),
+        // The brief opens from the same place, where it is set to.
+        What::Home => What::Calendar,
+        _ => w.clone(),
+    }
+}
+/// The frame around the button whose panel is open. It glides from one to the next.
+pub fn marker(ui: &mut Ui, open: &What) {
+    let i = super::row_of(ui.st, ui.ctx.monitor, open);
+    let on = buttons(ui.st, ui.p.shared(), ui.ctx, i, Some(open)).into_iter().find(|b| b.open);
+    ui.out.ring = on.map(|b| (rect(b.x, EDGE, b.w, H - EDGE * 2.0), 16.0));
 }
 /// Only one of them, in an area of its own.
 pub fn button(ui: &mut Ui, open: &What, i: usize) {
     let (st, ctx, c, sh) = (ui.st, ui.ctx, ui.c, ui.p.shared());
-    let Some(part) = buttons(st, sh, ctx).get(i).copied() else { return };
-    island(&mut Flow { ui: Some(ui), sh, c, x: -part.x, h: H, open: Some(open), parts: vec![], only: Some(i) }, st, ctx, Island::Status);
+    let whose = super::row_of(st, ctx.monitor, open);
+    let Some(part) = buttons(st, sh, ctx, whose, None).get(i).copied() else { return };
+    island(&mut Flow { ui: Some(ui), sh, c, x: -part.x, h: H, open: Some(open), parts: vec![], only: Some(i) }, st, ctx, whose);
 }
 
 /// What an island says, in words.
@@ -187,18 +212,26 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
-        Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
-            let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
-            if p.paused {
-                v.push(tr("Paused").into());
-            }
-            if p.speed > 0.0 {
-                v.push(speed(st, p.speed));
-            }
-            v.extend(p.left().map(|s| tr("{} left").replace("{}", &span(s.max(1)))));
-            v.join(", ")
-        }),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Batteries => st
+            .device_batteries()
+            .iter()
+            .map(|d| {
+                let mut parts = vec![d.name.as_str()];
+                let value = device_battery_text(d);
+                if !value.is_empty() {
+                    parts.push(&value);
+                }
+                if d.charging {
+                    parts.push("Charging");
+                } else if !d.live {
+                    parts.push("Last known");
+                }
+                parts.join(" · ")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Island::Steam => super::steam::detail(st),
         _ => String::new(),
     }
 }
@@ -237,7 +270,8 @@ fn whole(st: &State, monitor: isize, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Steam => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
+        Island::Batteries => Some(("Device batteries".to_string(), Act::Toggle(What::Widget(i)))),
+        Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -349,12 +383,32 @@ pub fn volume_glyph(st: &State) -> char {
     }
 }
 pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
-    let i = (b.percent as usize + 5) / 10;
-    if b.plugged {
+    battery_level_glyph(b.percent, b.plugged)
+}
+pub fn battery_level_glyph(percent: u8, powered: bool) -> char {
+    let i = (percent as usize + 5) / 10;
+    if powered {
         g::CHARGING[i.min(10)]
     } else {
         g::BATTERY[i.min(10)]
     }
+}
+
+pub(super) fn device_battery_glyph(d: &Peripheral) -> char {
+    match d.kind {
+        DeviceKind::Mouse => g::MOUSE,
+        DeviceKind::Touchpad => g::TOUCHPAD,
+        DeviceKind::Headset => g::HEADPHONES,
+        DeviceKind::Keyboard => g::KEYBOARD,
+        DeviceKind::Gamepad => g::GAMEPAD,
+        DeviceKind::Phone => g::PHONE,
+        DeviceKind::Speaker => g::SPEAKER,
+        DeviceKind::Other => battery_level_glyph(d.percent.unwrap_or(0), false),
+    }
+}
+
+fn device_battery_text(d: &Peripheral) -> String {
+    d.level_label().unwrap_or_else(|| d.detail.clone())
 }
 
 fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
@@ -382,50 +436,95 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// One button of an island that has several, and the panel it opens.
+fn chunk(f: &mut Flow, st: &State, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)) {
+    let from = f.x;
+    let hidden = if f.only.is_some_and(|i| i != f.parts.len()) { f.ui.take() } else { None };
+    let open = matches!((&act, f.open), (Act::Toggle(w), Some(o)) if button_of(st, w) == button_of(st, o));
+    // The clickable area goes under what is drawn, so reserve it first.
+    f.gap(9.0);
+    draw(f);
+    f.gap(9.0);
+    let r = rect(from, EDGE, f.x - from, f.h - EDGE * 2.0);
+    if let Some(ui) = &mut f.ui {
+        let s = ui.spot(r, label, 16.0, act);
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.detail = detail;
+    }
+    f.ui = f.ui.take().or(hidden);
+    f.parts.push(Part { x: from, w: r.w, open });
+}
+/// One of the things that measure the computer, as short as it goes. The rest is in its panel.
+fn stat(f: &mut Flow, st: &State, i: Island) {
+    let (c, s) = (f.c, &st.stats);
+    let part = match i {
+        Island::Memory => {
+            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            gauge(f, v, g::MEMORY);
+            v
+        }
+        Island::Cpu => {
+            f.icon(g::CPU, 15.0, c.dim);
+            s.cpu
+        }
+        Island::Gpu => {
+            f.text("GPU", 11.5, 600, c.dim);
+            s.gpu
+        }
+        Island::Disk => {
+            let d = s.disks.first().cloned().unwrap_or_default();
+            if st.cfg.bar.disk == DiskShows::Free {
+                gauge(f, if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 }, g::DISK);
+                f.gap(6.0);
+                return f.text(&bytes(d.free), 13.0, 600, c.text);
+            }
+            gauge(f, d.busy, g::DISK);
+            d.busy
+        }
+        _ => return traffic(f, st),
+    };
+    f.gap(6.0);
+    f.sized(&percent(part), "88%", 13.0, 600, c.text);
+}
+fn traffic(f: &mut Flow, st: &State) {
+    let c = f.c;
+    for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
+        f.text(&glyph.to_string(), 13.0, 600, c.accent);
+        f.gap(4.0);
+        f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
+        f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
+    let stats = st.stats_on(ctx.monitor);
+    if stats.first() == Some(&i) {
+        f.gap(EDGE);
+        for i in stats {
+            let Some((label, act)) = whole(st, ctx.monitor, i) else { continue };
+            chunk(f, st, &label, detail(st, i), act, &mut |f| stat(f, st, i));
+        }
+        return f.gap(EDGE);
+    }
     match i {
-        Island::Pill => return pill(f, st, ctx.monitor),
+        Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Steam if st.steam.is_none() => return,
+        Island::Steam if st.cfg.steam.only_downloads && st.download.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(EDGE);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                let hidden = if f.only.is_some_and(|i| i != f.parts.len()) { f.ui.take() } else { None };
-                if matches!((&act, f.open), (Act::Toggle(w), Some(o)) if w.same(o)) {
-                    // Its light goes under what is drawn, so find out how wide that is.
-                    let ui = f.ui.take();
-                    draw(f);
-                    let w = f.x - from + 18.0;
-                    (f.ui, f.x) = (ui, from);
-                    f.add(0.0, |ui, _| ui.p.fill(rect(from, EDGE, w, H - EDGE * 2.0), 16.0, c.glow));
-                }
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, EDGE, f.x - from, f.h - EDGE * 2.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-                f.ui = f.ui.take().or(hidden);
-                f.parts.push(Part { x: from, w: r.w });
-            };
             if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                chunk(f, st, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.add(19.0, |ui, r| sky(ui, w.sky, w.day, r, 14.0));
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+            let now = if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() };
+            chunk(f, st, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
@@ -435,38 +534,24 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(7.0);
                 }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
+            });
+            chunk(f, st, tr("Sound"), percent(st.sound.volume), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
-                    f.gap(8.0);
+            });
+            if let Some(b) = &st.battery {
+                chunk(f, st, tr("Power"), percent(b.percent as f32), Act::Toggle(What::Quick(Quick::Power)), &mut |f| {
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-                if let Some(m) = &st.mouse {
-                    f.gap(8.0);
-                    let low = m.percent <= 15 && m.charging != Some(true);
-                    let ink = if st.mouse_stale {
-                        c.dim
-                    } else if low {
-                        c.bad
-                    } else {
-                        c.text
-                    };
-                    f.icon('\u{E962}', 15.0, ink);
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(m.percent), "88%", 12.5, 400, if low && !st.mouse_stale { c.bad } else { c.dim });
-                    if m.charging == Some(true) && !st.mouse_stale {
-                        f.gap(2.0);
-                        f.icon(g::BOLT, 11.0, c.accent);
-                    }
-                }
-            });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+                });
+            }
+            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock_now();
+            let like = if st.cfg.general.clock_seconds { smooth_core::date::clock_secs(20 * 3600 + 8 * 60 + 8, st.h24()) } else { st.clock(20 * 60) };
+            let panel = if st.cfg.home.in_place { What::Calendar } else { What::Home };
+            chunk(f, st, tr("Calendar"), now, Act::Toggle(panel), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                f.sized(&st.clock_now(), &like, 13.5, 600, c.text);
             });
             f.gap(EDGE);
             return;
@@ -522,12 +607,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-                f.text(&glyph.to_string(), 13.0, 600, c.accent);
-                f.gap(4.0);
-                f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
-            }
+            traffic(f, st);
         }
         Island::Ai => {
             let mut any = false;
@@ -651,19 +731,45 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Steam => {
-            let Some(p) = &st.steam else { return };
-            f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            // What Steam downloads right now is told in full; other work of its own is a ring.
+            let game = super::steam::playing(st).filter(|_| !st.cfg.steam.only_downloads);
+            let load = st.download.as_ref().filter(|p| !p.paused || game.is_none());
+            // One name at a time, or the number would seem to belong to the other game.
+            let game = game.filter(|_| load.is_none());
+            if st.cfg.steam.only_downloads {
+                f.icon(if load.is_some_and(|p| p.paused) { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            } else {
+                f.add(22.0, super::steam::mark);
+            }
             f.gap(8.0);
-            let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
-            f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
-            f.gap(9.0);
-            f.add(64.0, |ui, r| {
-                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
-                ui.p.fill(b, 2.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
-            });
-            f.gap(9.0);
-            f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            if let Some(g) = game {
+                // Some names are as long as the bar.
+                let w = (f.sh.measure(&g.name, 13.0, 600, None).0.ceil() + 1.0).min(150.0);
+                f.add(w, |ui, r| ui.text(&g.name, r, 13.0, 600, c.text));
+            }
+            if let Some(p) = load {
+                let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
+                f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
+                f.gap(9.0);
+                f.add(64.0, |ui, r| {
+                    let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+                });
+                f.gap(9.0);
+                f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            }
+            match smooth_core::steam::current(&st.steam.games).filter(|_| game.is_none()) {
+                _ if load.is_some() => {}
+                Some((_, l)) => {
+                    let col = if l.step == smooth_core::steam::Step::Paused { c.dim } else { c.accent };
+                    f.add(18.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 7.5, 2.6, l.part, col, c.track));
+                    f.gap(6.0);
+                    f.sized(&percent(l.part), "88%", 13.0, 600, c.text);
+                }
+                None if game.is_none() => f.text("Steam", 13.0, 600, c.text),
+                None => {}
+            }
         }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);
@@ -681,6 +787,41 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 None => f.text("Custom widgets", 12.5, 400, c.dim),
             }
+        }
+        Island::Batteries => {
+            f.x = 0.0;
+            let devices = st.device_batteries();
+            if devices.is_empty() {
+                f.add(H, |ui, r| ui.p.icon(g::BATTERY[0], r, 17.0, c.dim));
+                return;
+            }
+            const PAD: f32 = 13.0;
+            f.gap(PAD);
+            for (i, d) in devices.iter().enumerate() {
+                if i > 0 {
+                    f.gap(12.0);
+                }
+                let col = if !d.live {
+                    c.dim
+                } else if d.percent.is_some_and(|p| p <= 15) && !d.charging {
+                    c.bad
+                } else {
+                    c.text
+                };
+                f.add(16.0, |ui, r| ui.p.icon(device_battery_glyph(d), r, 16.0, col));
+                let level = device_battery_text(d);
+                if !level.is_empty() {
+                    f.gap(4.0);
+                    let w = f.sh.measure(&level, 13.0, 600, None).0.ceil();
+                    f.add(w, |ui, r| ui.text(&level, r, 13.0, 600, col));
+                }
+                if d.charging {
+                    f.gap(2.0);
+                    f.add(11.0, |ui, r| ui.p.icon(g::BOLT, r, 11.0, c.accent));
+                }
+            }
+            f.gap(PAD);
+            return;
         }
         Island::Wallpaper => {
             f.x = 5.0;
@@ -725,7 +866,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         ui.out.sprites.push(Sprite { key: START.into(), r: place(r), draw, magnify: true });
         let s = ui.spot(spot(r), tr("Start"), round, Act::Toggle(What::Start));
         s.hug = Some(hug(r));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::System));
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);
@@ -739,7 +880,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let s = ui.spot(spot(r), &format!("{name}{open}"), round, Act::App(t.id.clone()));
             s.hug = Some(hug(r));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(name.clone());
+            s.tip = st.cfg.bar.labels.then(|| name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
@@ -823,9 +964,45 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State, monitor: isize) {
+/// Stable text width for the current song's pill. When lyrics are loaded, fits the
+/// longest lines (up to a screen-proportional ceiling) so lines are not cut off at
+/// 210 px and the pill does not resize from line to line.
+fn media_text_width(st: &State, sh: &Shared, title: &str, artist: &str, screen_w: f32) -> f32 {
+    let mut w = sh.measure(title, 13.0, 600, None).0;
+    let max_w = (screen_w * 0.28).clamp(210.0, 380.0);
+    let min_w = if st.track.as_ref().is_some_and(|t| t.can_shuffle || t.can_repeat) { 130.0 } else { 60.0 };
+    if st.cfg.home.lyrics {
+        if let Some((k, l)) = &st.lyrics {
+            if *k == smooth_core::lyrics::key(artist, title) {
+                w = w.max(sh.measure(artist, 11.5, 400, None).0);
+                if !l.lines.is_empty() {
+                    // Measure the 3 longest lines by byte length to catch the widest rendered line cheaply.
+                    let mut top: [&str; 3] = [""; 3];
+                    for (_, line) in &l.lines {
+                        if let Some(min_idx) = top.iter().enumerate().min_by_key(|(_, s)| s.len()).map(|(i, _)| i) {
+                            if line.len() > top[min_idx].len() {
+                                top[min_idx] = line.as_str();
+                            }
+                        }
+                    }
+                    for line in top.into_iter().filter(|s| !s.is_empty()) {
+                        w = w.max(sh.measure(line, 11.5, 400, None).0);
+                    }
+                } else if !l.plain.trim().is_empty() {
+                    w = w.max(sh.measure(l.plain.trim(), 11.5, 400, None).0);
+                }
+                return (w.ceil() + 2.0).clamp(min_w, max_w);
+            }
+        }
+    }
+    let second = st.lyric().unwrap_or(artist);
+    w = w.max(sh.measure(second, 11.5, 400, None).0);
+    (w.ceil() + 2.0).clamp(min_w, 210.0)
+}
+
+fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
-    match st.pill(monitor) {
+    match st.pill(ctx.monitor) {
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -869,26 +1046,39 @@ fn pill(f: &mut Flow, st: &State, monitor: isize) {
                 None => ui.picture(&IconRef::App(t.app.clone()), r.center(30.0, 30.0)),
             });
             f.gap(10.0);
-            let second = st.lyric().unwrap_or(&t.artist);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(second, 11.5, 400, None).0).ceil() + 2.0;
+            let how = st.cfg.home.beside;
             // Every line of a song has another length, and a pill that follows them all is never still.
-            let steady = st.cfg.home.lyrics && st.cfg.home.steady_lyrics;
-            let shown = if steady { st.cfg.home.lyrics_width } else { w.clamp(60.0, 210.0) };
+            let shown = if st.cfg.home.lyrics && st.cfg.home.steady_lyrics { st.cfg.home.lyrics_width } else { media_text_width(st, f.sh, &t.title, &t.artist, ctx.w) };
+            // The buttons that come with the pointer are for a pill that has none of its own.
+            let alpha = if how == Beside::Wave { st.pill_btn_alpha.clamp(0.0, 1.0) } else { 0.0 };
+            let content_x = 8.0 + 30.0 + 10.0;
+            let cover_right = 8.0 + 30.0;
+            let avail = shown + 14.0 + 26.0 + 16.0;
+            let pill_right = content_x + avail;
+            let clip_r = rect(cover_right + 2.0, 2.0, pill_right - cover_right - 6.0, f.h - 4.0);
+            let travel = f.h;
+            let text_off = -alpha * travel;
             f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let second = st.lyric().unwrap_or(&t.artist);
-                let (title, artist) = if second.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
-                    ui.out.marquee = Some((title, t.title.clone(), style));
-                } else {
-                    ui.p.text(&t.title, title, style);
-                }
-                if let Some(a) = artist {
-                    ui.text(second, a, 11.5, 400, if st.lyric().is_some() { c.accent } else { c.dim });
+                if alpha < 0.99 {
+                    let full = ui.p.measure(&t.title, 13.0, 600);
+                    let second = st.lyric().unwrap_or(&t.artist);
+                    let (title, artist) = if second.is_empty() { (r.offset(0.0, text_off), None) } else { (rect(r.x, 6.0 + text_off, r.w, 18.0), Some(rect(r.x, 23.0 + text_off, r.w, 16.0))) };
+                    let style = Ui::style(13.0, 600, c.text, Align::Left);
+                    if full > r.w && st.cfg.look.marquee && st.look.animations && alpha < 0.05 {
+                        ui.out.marquee = Some((title, t.title.clone(), style));
+                    } else {
+                        ui.p.clip(clip_r);
+                        ui.p.text(&t.title, title, style);
+                        ui.p.unclip();
+                    }
+                    if let Some(a) = artist {
+                        ui.p.clip(clip_r);
+                        let sub = if st.lyric().is_some() { c.accent } else { c.dim };
+                        ui.text(second, a, 11.5, 400, sub);
+                        ui.p.unclip();
+                    }
                 }
             });
-            let how = st.cfg.home.beside;
             if how == Beside::Playback && t.duration > 0.0 {
                 let from = f.x - shown;
                 let h = f.h;
@@ -909,7 +1099,55 @@ fn pill(f: &mut Flow, st: &State, monitor: isize) {
             }
             if how == Beside::Wave {
                 f.gap(14.0);
-                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.add(26.0, |ui, r| {
+                    let wave_a = (1.0 - alpha * 1.6).clamp(0.0, 1.0);
+                    if wave_a > 0.01 {
+                        ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(wave_a)));
+                    }
+                    if alpha > 0.01 || st.pill_hover {
+                        use smooth_platform::media::{Cmd, Repeat};
+                        let tint = music_color(st);
+                        let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                        let mut items: Vec<(char, &str, Cmd, Color, bool)> = Vec::with_capacity(5);
+                        if t.can_shuffle {
+                            items.push((g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }, false));
+                        }
+                        items.push((g::PREV, tr("Previous"), Cmd::Prev, c.text, false));
+                        items.push((gl, l, Cmd::Toggle, c.text, true));
+                        items.push((g::NEXT, tr("Next"), Cmd::Next, c.text, false));
+                        if t.can_repeat {
+                            let rg = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
+                            let rl = if t.repeat == Repeat::One { "Repeat one" } else { "Repeat" };
+                            let rc = if t.repeat != Repeat::Off { tint } else { c.dim };
+                            items.push((rg, rl, Cmd::Repeat, rc, false));
+                        }
+                        // Edge-to-edge buttons slide up from below inside the pill clip so shifting
+                        // between them glides the hover highlight without flickering.
+                        let btn_w = 34.0;
+                        let btn_h = 32.0;
+                        let ctrl_w = btn_w * items.len() as f32;
+                        let x0 = (cover_right + (pill_right - cover_right - ctrl_w) / 2.0).round();
+                        let y_rest = (r.h - btn_h) / 2.0;
+                        let btn_off = (1.0 - alpha) * travel;
+                        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+                        ui.p.clip(clip_r);
+                        for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
+                            let bx = x0 + idx as f32 * btn_w;
+                            let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
+                            if is_play {
+                                ui.p.circle(br.cx(), br.cy(), 15.0, col);
+                                ui.p.icon(glyph, br, 13.5, ink);
+                            } else {
+                                let size = if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 };
+                                ui.p.icon(glyph, br, size, col);
+                            }
+                            if st.pill_hover {
+                                ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
+                            }
+                        }
+                        ui.p.unclip();
+                    }
+                });
                 f.gap(16.0);
                 return;
             }
@@ -1080,6 +1318,41 @@ pub fn code(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_battery_island_includes_every_reading() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1280.0, h: 800.0 };
+        let mut devices = vec![Peripheral { name: "Headphones".into(), kind: DeviceKind::Headset, percent: Some(30), live: true, ..Default::default() }];
+        st.peripheral_batteries = Some(devices.clone());
+        let (one, _) = size(&st, &sh, ctx, Island::Batteries);
+        devices.push(Peripheral { name: "Mouse".into(), kind: DeviceKind::Mouse, percent: Some(93), ..Default::default() });
+        st.peripheral_batteries = Some(devices);
+        let label = detail(&st, Island::Batteries);
+        assert!(label.contains("Headphones") && label.contains("Mouse"));
+        assert!(size(&st, &sh, ctx, Island::Batteries).0 > one + 20.0);
+        assert_ne!(device_battery_glyph(&st.device_batteries()[0]), device_battery_glyph(&st.device_batteries()[1]));
+    }
+
+    #[test]
+    fn device_battery_text_prefers_level_text_and_keeps_detail_fallback() {
+        use super::*;
+        let xinput = Peripheral { name: "Xbox".into(), kind: DeviceKind::Gamepad, percent: Some(60), level: "Medium".into(), live: true, ..Default::default() };
+        let empty = Peripheral { name: "Xbox".into(), kind: DeviceKind::Gamepad, percent: Some(5), level: "Empty".into(), live: true, ..Default::default() };
+        let detail_only = Peripheral { name: "Earbuds".into(), kind: DeviceKind::Headset, detail: "L 40%, R 80%".into(), live: true, ..Default::default() };
+        let numeric = Peripheral { name: "Mouse".into(), kind: DeviceKind::Mouse, percent: Some(93), live: true, ..Default::default() };
+        assert_eq!(device_battery_text(&xinput), "Medium");
+        assert_eq!(device_battery_text(&empty), "Empty");
+        assert_eq!(device_battery_text(&detail_only), "L 40%, R 80%");
+        assert_eq!(device_battery_text(&numeric), "93%");
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.peripheral_batteries = Some(vec![xinput, detail_only]);
+        assert_eq!(detail(&st, Island::Batteries), "Xbox · Medium, Earbuds · L 40%, R 80%");
+    }
+
+    #[test]
     fn a_magnified_icon_has_the_same_room_on_every_side() {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -1121,5 +1394,23 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn media_width_fits_song_lyrics_without_hover_shift() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.home.lyrics = true;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let long_line = "This is a much longer lyric line that used to get truncated";
+        st.lyrics = Some((smooth_core::lyrics::key("Artist", "Song"), smooth_core::lyrics::Lyrics { lines: vec![(0.0, "Short".into()), (4.0, long_line.into())], plain: String::new() }));
+        let w_rest = media_text_width(&st, &sh, "Song", "Artist", 1920.0);
+        st.pill_hover = true;
+        let w_hover = media_text_width(&st, &sh, "Song", "Artist", 1920.0);
+        assert_eq!(w_rest, w_hover);
+        assert!(w_rest > 210.0 && w_rest <= 380.0);
+        st.lyrics = None;
+        assert!(media_text_width(&st, &sh, "Song", "Artist", 1920.0) < 210.0);
     }
 }

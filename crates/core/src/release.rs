@@ -3,9 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
-/// Whether new versions are looked for at all. Not in this edition: the place below belongs to the official Smooth, and
-/// *Update now* would put that in place of this one. Whoever publishes an edition that updates itself changes both.
-pub const UPDATES: bool = false;
 /// Where releases come from.
 pub const REPO: &str = "fursonek/smooth";
 /// The file of a release that is the program.
@@ -24,7 +21,8 @@ impl Version {
     }
     /// The one that is running.
     pub fn own() -> Version {
-        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+        let base = env!("CARGO_PKG_VERSION").split('-').next().unwrap_or("");
+        Version::parse(base).unwrap_or_default()
     }
 }
 impl fmt::Display for Version {
@@ -178,7 +176,7 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION").split('-').next().unwrap());
     }
     #[test]
     fn a_release() {

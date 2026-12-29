@@ -854,11 +854,14 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
             // In Liquid Glass mode, menus over panels follow glass_frost instead of look.blur.
+            // Skip stacking the compositor BackdropBrush behind an active raw-wall Liquid Glass lens
+            // so rounded corners, resizes, or initial frames cannot flash a mismatched backdrop.
             let menu_blur = match s.liquid {
                 Some(liq) => (liq.frost * s.scale).max(0.0),
                 None => s.frost_blur,
             };
-            let show = live && menu_blur > 0.25;
+            let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
+            let show = live && !lens_active && menu_blur > 0.25;
             if show {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
@@ -982,10 +985,11 @@ impl Glass {
     }
 
     /// Tie something small to the edge the glass rests on: at `x` when the glass is `whole` wide, and from there it
-    /// gets the part `along` of what the glass is wider.
-    pub fn moor(&self, v: &ContainerVisual, (w, h): (f32, f32), x: f32, whole: f32, along: f32) -> Result<()> {
+    /// gets the part `along` of what the glass is wider. When the glass is higher than that by itself, it goes `lift` away from the edge.
+    pub fn moor(&self, v: &ContainerVisual, (w, h): (f32, f32), x: f32, whole: f32, along: f32, lift: f32) -> Result<()> {
         v.SetSize(Vector2 { X: w, Y: h })?;
-        let at = self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + {x} + (g.w - {whole}) * {along}, g.py - {h} * g.ay, 0)")))?;
+        let at = self
+            .expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + {x} + (g.w - {whole}) * {along}, g.py - {h} * g.ay - (2 * g.ay - 1) * {lift} * Clamp((g.h - {h}) / {}, 0, 1), 0)", h * 2.0)))?;
         v.StartAnimation(h!("Offset"), &at)
     }
 

@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -27,6 +27,12 @@ pub struct At {
 }
 
 impl App {
+    pub fn run_dialog(&mut self) {
+        self.close(false);
+        util::thread("run", || {
+            taskbar::run_dialog();
+        });
+    }
     pub fn show_desktop(&mut self) {
         self.close(false);
         if !taskbar::toggle_desktop() {
@@ -57,13 +63,18 @@ impl App {
                 // The brief opens where it was clicked, and moves there if it is open in the other place.
                 let own = at.slot == Slot::Bar(Island::Status) && w == What::Home && self.st.cfg.home.in_place && !self.st.cfg.bar.floating_panels;
                 let island = own.then_some(Island::Status);
-                if self.is_open(&w, at.monitor) && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
-                    if w == What::Widget(smooth_core::config::Island::Steam) {
-                        return self.act(Act::Steam, at);
+                // Each button of that island closes its own panel only, and leads from one to the next.
+                let open = match &self.shown.panel {
+                    Some(p) if at.slot == Slot::Bar(Island::Status) => p.monitor == at.monitor && crate::views::bar::button_of(&self.st, &p.what) == crate::views::bar::button_of(&self.st, &w),
+                    _ => self.is_open(&w, at.monitor),
+                };
+                if open && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
+                    if w == What::Widget(Island::Steam) && self.st.download.is_some() {
+                        return self.act(Act::Downloads, at);
                     }
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(Island::Apps))).then_some(at.from);
                     self.open_in(w, Some(at.monitor), from, island)
                 }
             }
@@ -327,6 +338,11 @@ impl App {
                     .or(self.st.toast.as_ref().map(|t| &t.note))
                     .or(self.st.notif_islands.iter().find(|i| i.toast.note.id == id).map(|i| &i.toast.note))
                     .cloned();
+                if let Some(n) = note.as_ref().filter(|n| n.link.is_none() && n.words.is_some() && !n.aumid.is_empty()) {
+                    self.put_away(id);
+                    self.close(false);
+                    return jobs::click(&self.link, n.clone(), self.st.sender(n), self.st.active);
+                }
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -464,6 +480,13 @@ impl App {
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::CleanMemory => {
+                if !self.st.cleaning_memory {
+                    self.st.cleaning_memory = true;
+                    self.dirty |= topic::STATS;
+                    jobs::clean_memory(&self.link);
+                }
+            }
 
             Act::Wallpaper(p) => {
                 if smooth_core::wallpaper_engine::is_project(&p) && smooth_platform::wallpaper_engine::is_elevated_mismatch() {
@@ -481,7 +504,12 @@ impl App {
                     wallpaper::set_on(&p, idx);
                 });
                 self.after(Tick::Wallpaper, 400);
-                jobs::wallpapers(&self.link);
+                jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine);
+            }
+            Act::GpuTab(t) => {
+                self.st.gpu_tab = t;
+                self.dirty |= topic::STATS;
+                self.after(Tick::Stats, 0);
             }
             Act::WallTab(t) => {
                 self.st.wall_tab = t;
@@ -514,6 +542,37 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::RunDialog => self.run_dialog(),
+            Act::Terminal(admin) => {
+                self.expect();
+                self.close(false);
+                util::thread("terminal", move || {
+                    let alias = std::env::var_os("LOCALAPPDATA").map(|dir| std::path::PathBuf::from(dir).join(r"Microsoft\WindowsApps\wt.exe"));
+                    if let Some(wt) = alias.filter(|p| p.exists()) {
+                        util::run(&wt.to_string_lossy(), "", admin);
+                    } else if let Ok(root) = std::env::var("SystemRoot") {
+                        util::run(&format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"), "", admin);
+                    }
+                });
+            }
+            Act::Game(id) => {
+                let open: Vec<(isize, &str)> = self.st.wins.iter().map(|w| (w.hwnd, w.exe.as_str())).collect();
+                match smooth_core::tasks::to_show(&self.st.steam.windows(&id, &open), self.st.active) {
+                    Some(w) => {
+                        self.close(false);
+                        wins::activate(w);
+                    }
+                    // Running without a window: Steam knows better what to do.
+                    None => self.launch(crate::views::steam::app(&id), false),
+                }
+            }
+            Act::SteamStatus(s) => {
+                if let Some(to) = crate::views::steam::status_link(s) {
+                    self.st.steam_status = Some((s, self.st.steam.status, Instant::now() + Duration::from_secs(180)));
+                    self.dirty |= topic::STEAM;
+                    self.act(Act::Url(to.into()), at);
+                }
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -526,17 +585,22 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::OpenSoundSettings => {
+                self.expect();
+                self.close(false);
+                util::thread("open-sound", notify::open_sound_settings);
+            }
             Act::SteamHold(on) => {
                 // It does so within a second; the next look shows what has come of it.
-                if let Some(p) = &mut self.st.steam {
+                if let Some(p) = &mut self.st.download {
                     (p.paused, p.speed) = (on, 0.0);
                 }
                 self.dirty |= topic::STEAM;
-                util::thread("steam hold", move || smooth_platform::steam::hold(on));
-                self.cancel(Tick::Steam);
-                self.after(Tick::Steam, 2000);
+                util::thread("steam hold", move || smooth_platform::download::hold(on));
+                self.cancel(Tick::Download);
+                self.after(Tick::Download, 2000);
             }
-            Act::Steam => {
+            Act::Downloads => {
                 // Steam takes a moment to answer a link, but its window can come at once.
                 let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
                 let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
@@ -613,6 +677,15 @@ impl App {
                 self.st.glass_open = !self.st.glass_open;
                 self.dirty |= topic::VIEW;
             }
+            Act::ToggleAccentWheel => {
+                self.st.accent_open = !self.st.accent_open;
+                if self.st.accent_open {
+                    let cur = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&cur.hex().to_uppercase()));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::AccentWheel => {}
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -686,9 +759,25 @@ impl App {
             self.close(true);
         }
     }
+    /// The program behind a notification has heard of the click, or it could not be told.
+    pub fn clicked(&mut self, id: u32, app: &str, front: isize, told: bool) {
+        self.dismiss(id);
+        let own = |h: isize| self.st.owner.get(&h).is_some_and(|o| o == app);
+        // Nothing came forward, but it has a window that could.
+        let waits = self.st.active == front && !own(front) && self.st.wins.iter().any(|w| own(w.hwnd));
+        if !told || waits {
+            self.show(app);
+        }
+    }
     pub fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
+        }
+        self.put_away(id);
+    }
+    /// Show it no longer, though Windows still has it.
+    fn put_away(&mut self, id: u32) {
+        if id != 0 {
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
@@ -814,7 +903,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::AccentHex | Field::Github => self.set_field(None),
             Field::T3Chat => {
                 if self.st.t3_chat.sending {
                     return;
@@ -860,6 +949,16 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::AccentHex => {
+                if let Some(col) = smooth_core::color::Color::parse(&t) {
+                    let hex = col.hex();
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&hex.to_uppercase()));
+                    self.set(|c| c.look.accent = hex);
+                } else {
+                    let cur = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&cur.hex().to_uppercase()));
+                }
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

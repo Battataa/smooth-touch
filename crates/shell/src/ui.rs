@@ -42,6 +42,8 @@ pub mod g {
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
     pub const UP: char = '\u{E70E}';
+    pub const ARROW_DOWN: char = '\u{E74B}';
+    pub const ARROW_UP: char = '\u{E74A}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -62,6 +64,10 @@ pub mod g {
     pub const HEADPHONES: char = '\u{E7F6}';
     pub const SPEAKER: char = '\u{E7F5}';
     pub const KEYBOARD: char = '\u{E765}';
+    pub const MOUSE: char = '\u{E962}';
+    pub const TOUCHPAD: char = '\u{EFA5}';
+    pub const GAMEPAD: char = '\u{E7FC}';
+    pub const PHONE: char = '\u{E8EA}';
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
@@ -88,6 +94,7 @@ pub mod g {
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
+    pub const GAME: char = '\u{E7FC}';
     pub const STOP: char = '\u{E71A}';
     pub const SEND: char = '\u{E724}';
     pub const ATTACH: char = '\u{E723}';
@@ -103,6 +110,8 @@ pub enum Role {
     Radio(bool),
     Slider,
     Field,
+    /// Read-only information for screen readers and keyboard scrolling; not clickable.
+    Text,
 }
 
 #[derive(Clone)]
@@ -122,6 +131,8 @@ pub struct Spot {
     pub hug: Option<Rect>,
     /// A slider's value.
     pub value: f32,
+    /// Grows a little under the pointer instead of being lit up. Only in the scrolled part.
+    pub grows: bool,
     /// Shown in a bubble while hovering.
     pub tip: Option<String>,
     /// Can be dragged along the bar.
@@ -146,6 +157,8 @@ pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
+    /// The cover of a game, and its icon and name while there is none.
+    Cover(Option<Rc<Bitmap>>, Option<Rc<Bitmap>>, String),
     Dot(Color),
     /// The mark of Start.
     Mark,
@@ -156,6 +169,7 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
+            (Drawn::Cover(a, i, n), Drawn::Cover(b, j, m)) => [a, i].map(|x| x.as_ref().map(Rc::as_ptr)) == [b, j].map(|x| x.as_ref().map(Rc::as_ptr)) && n == m,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             (Drawn::Glyph(a, x), Drawn::Glyph(b, y)) => a == b && x == y,
@@ -175,6 +189,8 @@ pub struct Out {
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
+    /// What lies under the chosen tab; it glides too.
+    pub under: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
@@ -250,12 +266,21 @@ impl<'a, 'p> Ui<'a, 'p> {
             glow: Some(glow),
             hug: None,
             value: 0.0,
+            grows: false,
             tip: None,
             drag: None,
             take: None,
             pic: None,
         });
         self.out.spots.last_mut().unwrap()
+    }
+    /// Declare a read-only area for screen readers and keyboard scrolling without making it clickable.
+    pub fn info(&mut self, r: Rect, label: &str, detail: String) -> &mut Spot {
+        let s = self.spot(r, label, 12.0, Act::None);
+        s.role = Role::Text;
+        s.detail = detail;
+        s.glow = None;
+        s
     }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         self.p.icon(glyph, r, 15.0, self.c.dim);
@@ -308,11 +333,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.glow = None;
         s.value = v;
     }
+    /// The same, where what lies under the chosen one glides to the next.
+    pub fn tabs(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        let on = items.iter().position(|i| i.1);
+        self.cells(r, items, self.flat);
+        self.out.under = on.map(|i| (r.inset(3.0, 3.0).columns(items.len(), 3.0)[i], 9.5));
+    }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        self.cells(r, items, true);
+    }
+    fn cells(&mut self, r: Rect, items: &[(String, bool, Act)], under: bool) {
         self.p.fill(r, 12.0, self.c.well);
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
-            if *on {
+            if *on && under {
                 self.p.fill(cell, 9.5, self.c.raised);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
@@ -438,6 +472,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Cover(b, i, n) => crate::views::steam::cover(p, c, b.as_deref(), i.as_deref(), n, r, 1.0),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Glyph(g, col) => p.icon(*g, r, (r.h * 0.62).round(), *col),
         // Four drops around a point.

@@ -76,11 +76,29 @@ pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
     i
 }
 
+/// The same for things in several rows of equal places: the nearest row, and in it the nearest place.
+pub fn drop_place(centres: &[(f32, f32)], x: f32, y: f32) -> Option<usize> {
+    let far = |i: &usize| ((centres[*i].1 - y).abs(), (centres[*i].0 - x).abs());
+    (0..centres.len()).min_by(|a, b| far(a).0.total_cmp(&far(b).0).then(far(a).1.total_cmp(&far(b).1)))
+}
+
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
         v.insert(to, x);
     }
+}
+/// One of the things shown takes the place of another, and `order` remembers it. Those in it that are not shown now
+/// keep their place.
+pub fn rearrange(order: &mut Vec<String>, shown: &[String], from: usize, to: usize) {
+    let mut now = shown.to_vec();
+    move_item(&mut now, from, to);
+    let mut now = now.into_iter();
+    let was = std::mem::take(order);
+    for k in was {
+        order.extend(if shown.contains(&k) { now.next() } else { Some(k) });
+    }
+    order.extend(now);
 }
 
 /// Where a window of that size goes when it is dropped at a point: around it, but never over the
@@ -172,6 +190,26 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn a_place_in_rows_is_the_nearest_one() {
+        // Three in the first row, two in the second.
+        let c = [(20.0, 20.0), (60.0, 20.0), (100.0, 20.0), (20.0, 60.0), (60.0, 60.0)];
+        assert_eq!(drop_place(&c, 41.0, 22.0), Some(1));
+        assert_eq!(drop_place(&c, 22.0, 41.0), Some(3));
+        assert_eq!(drop_place(&c, 500.0, 90.0), Some(4), "behind the last one");
+        assert_eq!(drop_place(&c, -50.0, -50.0), Some(0));
+        assert_eq!(drop_place(&[], 0.0, 0.0), None);
+    }
+    #[test]
+    fn what_is_out_of_sight_keeps_its_place() {
+        let keys = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut order = vec![];
+        rearrange(&mut order, &keys("abcd"), 3, 1);
+        assert_eq!(order, keys("adbc"));
+        // `d` is not shown, `e` is new and stands at the end.
+        rearrange(&mut order, &keys("abce"), 3, 0);
+        assert_eq!(order, keys("edabc"));
     }
     #[test]
     fn input_bounds_tightly_wraps_active_regions() {

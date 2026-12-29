@@ -41,11 +41,16 @@ fn text(d: &IDataObject) -> Option<String> {
 }
 
 impl Target {
-    fn effect(&self) -> DROPEFFECT {
-        if self.good.get() {
+    fn effect(&self, allowed: DROPEFFECT) -> DROPEFFECT {
+        if !self.good.get() {
+            return DROPEFFECT_NONE;
+        }
+        if allowed.0 & DROPEFFECT_COPY.0 != 0 {
             DROPEFFECT_COPY
+        } else if allowed.0 & DROPEFFECT_LINK.0 != 0 {
+            DROPEFFECT_LINK
         } else {
-            DROPEFFECT_NONE
+            DROPEFFECT_COPY
         }
     }
 }
@@ -54,9 +59,10 @@ impl IDropTarget_Impl for Target_Impl {
         unsafe {
             let ok = !crate::take::OURS.load(Relaxed) && d.as_ref().is_some_and(|d| [CF_HDROP, CF_UNICODETEXT].iter().any(|f| d.QueryGetData(&format(*f)).is_ok()));
             self.good.set(ok);
-            *out = self.effect();
+            let eff = self.effect(*out);
+            *out = eff;
             if let (Some(h), Some(d)) = (&self.helper, d.as_ref()) {
-                let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, self.effect());
+                let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, eff);
             }
         }
         if self.good.get() {
@@ -66,9 +72,10 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         unsafe {
-            *out = self.effect();
+            let eff = self.effect(*out);
+            *out = eff;
             if let Some(h) = &self.helper {
-                let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, self.effect());
+                let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, eff);
             }
         }
         if self.good.get() {
@@ -88,16 +95,17 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *out = self.effect() };
+        let eff = unsafe { self.effect(*out) };
+        unsafe { *out = eff };
         if let Some(d) = d.as_ref().filter(|_| self.good.get()) {
             if let Some(h) = &self.helper {
                 unsafe {
-                    let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, self.effect());
+                    let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, eff);
                 }
             }
             let f = files(d);
             let t = if f.is_empty() { text(d) } else { None };
-            push(Ev::Drop(self.win, f, t));
+            push(Ev::Drop(self.win, (pt.x, pt.y), f, t));
         }
         Ok(())
     }
@@ -105,6 +113,13 @@ impl IDropTarget_Impl for Target_Impl {
 
 /// Let things be dropped on a window.
 pub fn accept(win: isize) {
+    // When Smooth runs elevated (e.g. via the logon scheduled task), registering an OLE
+    // `IDropTarget` supersedes `DragAcceptFiles` and causes Medium-integrity drag sources
+    // (File Explorer, browsers) to hit UIPI and show a blocked cursor instead of delivering
+    // `WM_DROPFILES` (which `win::pair` explicitly allows through UIPI).
+    if smooth_platform::wins::elevated(std::process::id()) {
+        return;
+    }
     unsafe {
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
         let t: IDropTarget = Target { win, good: Cell::new(false), helper }.into();
@@ -112,6 +127,9 @@ pub fn accept(win: isize) {
     }
 }
 pub fn refuse(win: isize) {
+    if smooth_platform::wins::elevated(std::process::id()) {
+        return;
+    }
     unsafe {
         let _ = RevokeDragDrop(hwnd(win));
     }

@@ -49,6 +49,14 @@ pub struct T3ChatState {
     pub server_online: bool,
 }
 
+/// The panel of the graphics card: who uses it, or how it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuTab {
+    #[default]
+    Programs,
+    Card,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
     #[default]
@@ -81,6 +89,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// The month, and what is planned on a day of it.
+    Calendar,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -112,10 +122,15 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// A game in the Steam panel, by its number.
+    Game(String),
+    /// What friends see.
+    Status,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
     Bar,
+    System,
     Power,
     /// The languages to choose from.
     Language,
@@ -191,6 +206,7 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    AccentHex,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -216,7 +232,9 @@ pub enum Slide {
     GlassLightIntensity,
     GlassSplay,
     GlassBorder,
+    AccentValue,
     IconSize,
+    MaximizedShade,
     LyricsWidth,
 }
 
@@ -324,12 +342,15 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     WallTab(WallTab),
+    GpuTab(GpuTab),
     WallEngine(WallCmd),
     ScreenDay(i64),
+    RunDialog,
+    Terminal(bool),
     Url(String),
     SteamHold(bool),
     /// Its downloads, in the window it has open if there is one.
-    Steam,
+    Downloads,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -338,12 +359,24 @@ pub enum Act {
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Go back to a game that is running.
+    Game(String),
+    /// Change what friends on Steam see.
+    SteamStatus(smooth_core::steam::Status),
     Update,
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
     EnableLiquidGlass,
+    /// Opens the Windows Sound settings directly on the Sounds tab.
+    OpenSoundSettings,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
+    /// Expands or collapses the inline Accent colour wheel in Settings.
+    ToggleAccentWheel,
+    /// Pressed on the inline Accent HSV colour wheel.
+    AccentWheel,
+    /// Runs Free up RAM + Clear Standby RAM.
+    CleanMemory,
     Quit,
     RestartExplorer,
 }
@@ -511,12 +544,13 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
     pub mouse: Option<os::mouse::Mouse>,
     pub mouse_stale: bool,
-    pub steam: Option<smooth_core::steam::Progress>,
-    pub steam_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
+    pub download: Option<smooth_core::download::Progress>,
+    pub download_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
     /// How fast it has been, a look every two seconds.
-    pub steam_speeds: VecDeque<f32>,
+    pub download_speeds: VecDeque<f32>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -527,6 +561,7 @@ pub struct State {
     pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    pub net_apps: Vec<os::stats::NetApp>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -563,8 +598,18 @@ pub struct State {
     pub wall_engine_running: bool,
     pub wall_paused: bool,
     pub wall_tab: WallTab,
+    pub gpu_tab: GpuTab,
+    /// What the driver told last.
+    pub card: Option<os::gpu::Card>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub steam: smooth_core::steam::Library,
+    /// The games that are being played.
+    pub playing: Vec<String>,
+    /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
+    pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
+    /// The game that is being moved to another place, and where in the panel it was picked up.
+    pub lifted: Option<(String, f32, f32)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -587,8 +632,15 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub glass_open: bool,
+    pub accent_open: bool,
+    /// True while the pointer is hovering over the center pill.
+    pub pill_hover: bool,
+    /// Animated opacity (0.0 – 1.0) for the hover-only music buttons on the pill.
+    pub pill_btn_alpha: f32,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
+    /// True while a background RAM + standby cleanup pass is running.
+    pub cleaning_memory: bool,
 }
 
 impl State {
@@ -626,11 +678,12 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            peripheral_batteries: None,
             mouse: None,
             mouse_stale: false,
-            steam: None,
-            steam_picture: None,
-            steam_speeds: Default::default(),
+            download: None,
+            download_picture: None,
+            download_speeds: Default::default(),
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -640,6 +693,7 @@ impl State {
             gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            net_apps: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -670,8 +724,14 @@ impl State {
             wall_engine_running: false,
             wall_paused: false,
             wall_tab: WallTab::All,
+            gpu_tab: GpuTab::Programs,
+            card: None,
             recent: vec![],
             timer: None,
+            steam: Default::default(),
+            steam_status: None,
+            playing: vec![],
+            lifted: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -689,8 +749,15 @@ impl State {
             claude_ready: false,
             autostart: false,
             glass_open: false,
+            accent_open: false,
+            pill_hover: false,
+            pill_btn_alpha: 0.0,
             force_blur: false,
+            cleaning_memory: false,
         }
+    }
+    pub fn device_batteries(&self) -> &[smooth_core::battery::Peripheral] {
+        self.peripheral_batteries.as_deref().unwrap_or_default()
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -727,6 +794,9 @@ impl State {
             .iter()
             .filter(|(p, _)| {
                 let engine = smooth_core::wallpaper_engine::is_project(p);
+                if !self.cfg.bar.wallpaper_engine {
+                    return !engine;
+                }
                 if self.wall_engine_running {
                     return engine;
                 }
@@ -759,6 +829,13 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    pub fn clock_now(&self) -> String {
+        if self.cfg.general.clock_seconds {
+            smooth_core::date::clock_secs(self.now, self.h24())
+        } else {
+            self.clock(minutes(self.now))
+        }
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -806,7 +883,29 @@ impl State {
     }
     /// Whether the bar of a screen has an island, if there is room for it.
     pub fn on_screen(&self, i: Island, monitor: isize) -> bool {
+        self.chosen(i, monitor) && self.host(i, monitor) == i
+    }
+    fn chosen(&self, i: Island, monitor: isize) -> bool {
         monitor == self.main || !self.cfg.bar.main_only.contains(&i)
+    }
+    /// What the bar of a screen measures in one island, in the order of its buttons. The first of them is that island.
+    pub fn stats_on(&self, monitor: isize) -> Vec<Island> {
+        let b = &self.cfg.bar;
+        let all: Vec<_> = b.order.iter().copied().filter(|i| b.stats_together && i.measures() && self.chosen(*i, monitor)).collect();
+        if all.len() > 1 {
+            all
+        } else {
+            vec![]
+        }
+    }
+    /// The island in which another one is a button, or that one itself.
+    pub fn host(&self, i: Island, monitor: isize) -> Island {
+        let all = self.stats_on(monitor);
+        if all.contains(&i) {
+            all[0]
+        } else {
+            i
+        }
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
@@ -940,7 +1039,7 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(60);
         st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
         assert_eq!((st.pill(1), st.pill(2)), (Pill::Code, Pill::Idle));
-        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hello".into(), body: String::new(), at: 0, face: None, link: None };
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hello".into(), body: String::new(), at: 0, face: None, link: None, words: None };
         st.toast = Some(Toast { note, until, to: To::Sender });
         assert_eq!((st.pill(1), st.pill(2)), (Pill::Toast, Pill::Idle));
         // The volume is no notification.

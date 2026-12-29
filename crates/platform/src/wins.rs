@@ -487,6 +487,13 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// Whether this window is currently maximized on the given monitor.
+pub fn maximized(h: isize, monitor: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        h != 0 && IsWindowVisible(w).as_bool() && !cloaked(w) && IsZoomed(w).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize == monitor
+    }
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
 pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
     unsafe {

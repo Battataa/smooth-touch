@@ -1,14 +1,14 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, sunk, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, sunk, Ctx, Drawn, Out, Role, Spot, Sprite, Ui};
 use crate::views::{self, topic, Still};
 use smooth_compose::glass::{fade, go, scale, zoom, Slide};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::{Edge, Island, PressStyle};
+use smooth_core::config::{Edge, PressStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Pair, Path, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -37,9 +37,16 @@ fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
     // A hair less than whole pixels, as layers round up.
     (y, (tile - 0.01 / k).min(total - y).max(1.0))
 }
+fn hit_in(spots: &[Spot], x: f32, y: f32) -> Option<usize> {
+    spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(x, y))
+}
+
 fn tile(k: f32) -> f32 {
     (TILE * k).round() / k
 }
+/// How much a large picture in a list grows under the pointer, and how much it gives way when it is pressed.
+const RISE: f32 = 1.06;
+const GIVE: f32 = 1.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -59,6 +66,8 @@ struct Body {
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
     hover: Frame,
+    /// The spot that has grown under the pointer, painted once more above the strips.
+    risen: Option<(usize, Rect, Layer)>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -87,7 +96,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, risen: None, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -130,6 +139,16 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        if again {
+            match self.risen.take() {
+                Some((i, r, l)) if self.out.spots.get(i).is_some_and(|s| s.grows && s.r == r) => {
+                    self.copy(cx, w, r, &l)?;
+                    self.risen = Some((i, r, l));
+                }
+                Some((.., l)) => kids.Remove(&l.visual)?,
+                None => {}
+            }
+        }
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -160,6 +179,41 @@ impl Body {
             }
         }
         Ok(())
+    }
+    /// Paint what is at `r` into a layer of its own, sharp enough to grow.
+    fn copy(&self, cx: &Cx, w: &What, r: Rect, l: &Layer) -> Result<()> {
+        l.paint(r.w, r.h, cx.scale * 2.0, |p| p.inner(rect(-r.x, -r.y, self.area.w, self.total), |p| views::body(&mut Ui::new(p, cx.st, cx.ctx), w)))?;
+        l.stretch()?;
+        let q = px(r, cx.scale);
+        l.visual.SetSize(Vector2 { X: q.w, Y: q.h })
+    }
+    /// Let a spot grow, or none. Returns the picture that is on its way back.
+    fn rise(&mut self, cx: &Cx, w: &What, on: Option<usize>) -> Result<Option<Visual>> {
+        if self.risen.as_ref().map(|r| r.0) == on {
+            return Ok(None);
+        }
+        let old = match self.risen.take() {
+            Some((.., l)) => {
+                zoom(&l.visual, None, 1.0, cx.motion.content_in())?;
+                Some(l.visual.cast()?)
+            }
+            None => None,
+        };
+        if let Some((i, r)) = on.and_then(|i| Some((i, self.out.spots.get(i)?.r))) {
+            let k = cx.scale;
+            let q = px(r, k);
+            let l = cx.gfx.layer()?;
+            self.copy(cx, w, r, &l)?;
+            l.visual.SetOffset(Vector3 { X: q.x, Y: q.y, Z: 0.0 })?;
+            l.visual.SetCenterPoint(Vector3 { X: q.w / 2.0, Y: q.h / 2.0, Z: 0.0 })?;
+            if self.limit() > 0.0 {
+                soft_edges(cx.gfx, &l, &self.scroller.cast()?, q.y, self.area.h * k, self.total * k, 26.0 * k)?;
+            }
+            self.scroller.Children()?.InsertAbove(&l.visual, &self.hover.visual)?;
+            scale(&l.visual, Some(1.0), RISE, cx.motion.follow(), Duration::ZERO)?;
+            self.risen = Some((i, r, l));
+        }
+        Ok(old)
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -260,6 +314,7 @@ pub struct Page {
     body: Option<Body>,
     hover: Option<Frame>,
     ring: Option<Frame>,
+    under: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
@@ -306,6 +361,7 @@ impl Page {
             body: None,
             hover: None,
             ring: None,
+            under: None,
             focus: None,
             caret: None,
             wave: None,
@@ -341,21 +397,19 @@ impl Page {
             self.size = p;
             self.tie(glass)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.ring.take(), self.under.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
+            if let Some(r) = self.row {
+                ui.p.room = if r.y > at.h / 2.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.bottom(), at.w, at.h - r.bottom()) };
+            }
             match self.part {
                 Some(part) => views::draw_still(&mut ui, part, w),
-                None => {
-                    if let Some(r) = self.row {
-                        ui.p.room = if r.y > 0.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.h, at.w, at.h - r.h) };
-                    }
-                    views::draw(&mut ui, w)
-                }
+                None => views::draw(&mut ui, w),
             }
             out = ui.out;
         })?;
@@ -405,7 +459,7 @@ impl Page {
         }
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
-            self.hover(cx, None)?;
+            self.hover(cx, w, None)?;
             self.focus(cx, w, None)?;
         }
         Ok(())
@@ -422,24 +476,41 @@ impl Page {
             s.remove(glass);
         }
         let strip = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
-        let buttons = if matches!(parts[..], [Still::Button(_), ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx) } else { vec![] };
+        let island = views::row_of(cx.st, cx.ctx.monitor, w);
+        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx, island, None) } else { vec![] };
         for (i, part) in parts.iter().enumerate() {
             if self.still.len() == i {
                 self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
             }
+            if self.still[i].part != Some(*part) {
+                let other = Page { part: Some(*part), ..Page::new(cx, glass)? };
+                std::mem::replace(&mut self.still[i], other).remove(glass);
+            }
             let s = &mut self.still[i];
             let mut place = strip;
-            if let Some(b) = buttons.get(i) {
+            if *part == Still::Head {
+                (place, s.row) = (rect(0.0, 0.0, at.w, at.h), self.row);
+            }
+            let spot = match part {
+                Still::Row | Still::Marker => Some(None),
+                Still::Button(n) => buttons.get(*n).map(Some),
+                Still::Field | Still::Head => None,
+            };
+            if let Some(b) = spot {
                 // As wide as the island is without a panel, and the room it has beyond that.
                 let all = px(at, k).w;
-                let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, Island::Status).0 * k).round() } else { all };
-                let (more, part) = ((all - whole).max(0.0), views::bar::spread(i, buttons.len()));
+                let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, island).0 * k).round() } else { all };
+                let more = (all - whole).max(0.0);
                 // It ends on a whole pixel.
-                let along = if more > 0.0 { (more * part).round() / more } else { part };
-                let x = (b.x * k).round();
-                place = rect((x + more * along) / k, strip.y, b.w, strip.h);
+                let along = if more > 0.0 { (more * 0.5).round() / more } else { 0.5 };
+                let (x, w) = b.map_or((0.0, whole / k), |b| ((b.x * k).round(), b.w));
+                place = rect((x + more * along) / k, strip.y, w, strip.h);
                 if s.moor.replace((x, whole, along)) != Some((x, whole, along)) {
                     s.tie(glass)?;
+                    if *part == Still::Row {
+                        // The island itself has nothing behind its buttons.
+                        glass.show_from(&s.chrome.visual, views::bar::H * k * 1.5, views::bar::H * k * 4.0)?;
+                    }
                 }
             }
             s.at = (place.x, place.y);
@@ -455,7 +526,7 @@ impl Page {
     fn tie(&self, glass: &Glass) -> Result<()> {
         let (w, h) = (self.size.w, self.size.h);
         [&self.root, &self.above].into_iter().try_for_each(|v| match self.moor {
-            Some((x, whole, along)) => glass.moor(v, (w, h), x, whole, along),
+            Some((x, whole, along)) => glass.moor(v, (w, h), x, whole, along, (views::bar::LIFT * h / views::bar::H).round()),
             None => glass.pin(v, w, h, &self.slide),
         })
     }
@@ -509,6 +580,21 @@ impl Page {
             }
             None => {
                 if let Some(f) = self.ring.take() {
+                    self.drop_part(&f.visual);
+                }
+            }
+        }
+        match self.out.under {
+            Some((r, q)) => {
+                if self.under.is_none() {
+                    let f = Frame::new(cx.gfx, area, 0.0, pal.raised)?;
+                    kids.InsertAtBottom(&f.visual)?;
+                    self.under = Some(f);
+                }
+                self.under.as_ref().unwrap().go(px(r, k), q * k, cx.motion.slide(), Duration::ZERO)?;
+            }
+            None => {
+                if let Some(f) = self.under.take() {
                     self.drop_part(&f.visual);
                 }
             }
@@ -661,10 +747,11 @@ impl Page {
         self.out.sprites = list;
         Ok(())
     }
-    /// Put a held sprite under the pointer.
-    pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
+    /// Put a held sprite under the pointer. Without `y` it stays in its row.
+    pub fn carry(&self, key: &str, x: f32, y: Option<f32>, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
-            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
+            let y = y.map_or(s.r.y, |y| y - s.r.h / 2.0);
+            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (y * k).round(), None)?;
         }
         Ok(())
     }
@@ -735,6 +822,10 @@ impl Page {
             return s.press(cx, p, at.map(|a| (a.0 - x, a.1 - y)));
         }
         let k = cx.scale;
+        if let Some((.., l)) = self.body.as_ref().and_then(|b| b.risen.as_ref()).filter(|r| p == Place::Body(r.0)) {
+            let (to, on) = if at.is_some() { (GIVE, cx.motion.feedback()) } else { (RISE, cx.motion.bounce()) };
+            return scale(&l.visual, None, to, on, Duration::ZERO);
+        }
         let frame = match p {
             Place::Chrome(_) => self.hover.as_ref(),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
@@ -771,9 +862,9 @@ impl Page {
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
         if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
-            return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
+            return hit_in(&b.out.spots, bx, by).map(Place::Body);
         }
-        self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
+        hit_in(&self.out.spots, x, y).map(Place::Chrome)
     }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
@@ -788,6 +879,10 @@ impl Page {
             (Place::Body(_), Some(b)) => r.offset(b.area.x, b.area.y - b.scroll),
             _ => r,
         })
+    }
+    /// The part of the page that scrolls.
+    pub fn list(&self) -> Option<Rect> {
+        self.body.as_ref().map(|b| b.area)
     }
     /// Whether something in the scrolled part can be seen.
     pub fn in_view(&self, r: Rect) -> bool {
@@ -816,15 +911,23 @@ impl Page {
         })
     }
 
-    pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+    pub fn hover(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
         // What stays has a highlight of its own, which stays too.
         let inner = p.and_then(|p| self.in_still(p));
         for (n, s) in self.still.iter_mut().enumerate() {
-            s.hover(cx, inner.filter(|i| i.0 == n).map(|i| i.1))?;
+            s.hover(cx, w, inner.filter(|i| i.0 == n).map(|i| i.1))?;
         }
         let p = p.filter(|_| inner.is_none());
         let k = cx.scale;
-        let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
+        // Where nothing should move, a place is lit up like any other.
+        let rises = p.filter(|p| !cx.motion.reduced && self.spot(*p).is_some_and(|s| s.grows));
+        if let Some(b) = &mut self.body {
+            let on = rises.and_then(|p| if let Place::Body(i) = p { Some(i) } else { None });
+            if let Some(v) = b.rise(cx, w, on)? {
+                self.gone.push((b.scroller.clone(), v, Instant::now() + cx.motion.content_in()));
+            }
+        }
+        let glow = p.filter(|_| rises.is_none()).and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
         let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.motion.reduced);
         // It is simply where the pointer is, on everything there is. Nothing slides after it.
         let time = cx.motion.content_in().mul_f32(0.6);
@@ -1049,7 +1152,7 @@ impl Surface {
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, springs: impl Into<Pair>, turn: Option<Turn>) -> Result<()> {
         self.page.row = self.row;
-        let topics = views::topics(what) | if self.row.is_some() { views::topics(&What::Island(Island::Status)) } else { 0 };
+        let topics = views::topics(what) | if self.row.is_some() { views::topics(&What::Island(views::row_of(cx.st, cx.ctx.monitor, what))) } else { 0 };
         let key = views::key(cx.st, cx.ctx.monitor, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
@@ -1089,8 +1192,11 @@ impl Surface {
             }
             let still = views::still(cx.st, &cx.gfx.shared, cx.ctx, what, self.row.is_some());
             let same = self.page.still.first().and_then(|s| s.part) == still.first().copied();
-            let kept = if same && (!other || matches!(still[..], [Still::Button(_), ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
+            let kept = if same && (!other || matches!(still[..], [Still::Row, ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
             let stays = !kept.is_empty();
+            // The tabs belong to their panel, and leave with it.
+            let (heads, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(|s| other && s.part == Some(Still::Head));
+            self.page.still.extend(heads);
             next.still = kept;
             next.paint(cx, &self.glass, what, r, false)?;
             if let Some(t) = turn {
@@ -1163,7 +1269,8 @@ impl Surface {
                 (across, dy * self.page.size.h.min(next.size.h))
             }
         };
-        let still = next.still.iter_mut().filter(|_| !stays).map(|s| &mut s.slide);
+        let other = before.0 != self.what;
+        let still = next.still.iter_mut().filter(|s| !stays || other && s.part == Some(Still::Head)).map(|s| &mut s.slide);
         for s in [&mut next.slide].into_iter().chain(still) {
             s.x = self.page.slide.x.shifted(by.0);
             s.y = self.page.slide.y.shifted(by.1);
@@ -1227,6 +1334,29 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hit_testing_skips_read_only_text_spots() {
+        let spot = |r, role| Spot {
+            r,
+            act: crate::state::Act::None,
+            alt: crate::state::Act::None,
+            label: String::new(),
+            detail: String::new(),
+            role,
+            glow: None,
+            hug: None,
+            grows: false,
+            value: 0.0,
+            tip: None,
+            drag: None,
+            take: None,
+            pic: None,
+        };
+        let spots = [spot(rect(0.0, 0.0, 200.0, 40.0), Role::Button), spot(rect(0.0, 0.0, 200.0, 40.0), Role::Text), spot(rect(0.0, 50.0, 200.0, 40.0), Role::Text)];
+        assert_eq!(hit_in(&spots, 10.0, 10.0), Some(0));
+        assert_eq!(hit_in(&spots, 10.0, 60.0), None);
+    }
+
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {

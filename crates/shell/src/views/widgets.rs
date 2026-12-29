@@ -2,7 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Rate, Seat};
+use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
@@ -13,9 +13,8 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
-/// The picture of a game, 460 to 215.
-const BANNER: f32 = 142.0;
 const TRANSPORT: f32 = 44.0;
+const BATTERY_ROW: f32 = 46.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -30,9 +29,16 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu | Island::Gpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
+            Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => {
+                // As high with either tab, and as what the driver tells may need.
+                let card = TILE + st.card.as_ref().map_or(8, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0;
+                (340.0, (PAD * 2.0 + TABS + card.max(34.0 + TOP as f32 * 38.0)).min(max))
+            }
+            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 12.0 + 34.0 + TOP as f32 * 38.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
             Island::Ai => match st.t3_chat.tab {
                 AiTab::Chat => (416.0, (ctx.h - 96.0).clamp(480.0, 740.0).min(max)),
                 AiTab::Limits => {
@@ -43,7 +49,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
-            Island::Steam => (340.0, (PAD * 2.0 + 30.0 + 72.0 + 116.0 + 66.0 + 46.0 + if st.steam_picture.is_some() { BANNER + 14.0 } else { 0.0 }).min(max)),
+            Island::Steam => super::steam::size(st, ctx),
             Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -55,69 +61,91 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
+/// The title, the tabs and the load of the graphics card.
+const TABS: f32 = 30.0 + 44.0 + 92.0;
+/// A place for one fact, and the room below it.
+const TILE: f32 = 62.0;
+/// What the driver tells, in words. What it does not know is left out.
+fn facts(c: &smooth_platform::gpu::Card) -> Vec<(&'static str, String)> {
+    let with = |v: Option<u32>, unit: &str| v.map(|v| format!("{v}{unit}"));
+    let power = c.power.map(|w| c.power_limit.map_or(format!("{w} W"), |l| format!("{w} / {l} W")));
+    let fan = match (c.fan, c.fan_part) {
+        (Some(0), _) | (None, Some(0)) => Some("Off".into()),
+        (Some(n), Some(p)) => Some(format!("{n} RPM · {p}%")),
+        (Some(n), None) => Some(format!("{n} RPM")),
+        (None, p) => with(p, "%"),
+    };
+    let all = [
+        ("Temperature", with(c.heat, " °C")),
+        ("Hot spot", with(c.hottest, " °C")),
+        ("Memory temperature", with(c.memory_heat, " °C")),
+        ("Power", power),
+        ("Core clock", with(c.clock, " MHz")),
+        ("Memory clock", with(c.memory_clock, " MHz")),
+        ("Fan", fan),
+        ("Voltage", c.volts.map(|v| format!("{:.2} V", v as f32 / 1000.0))),
+    ];
+    all.into_iter().filter_map(|(name, v)| Some((name, v?))).collect()
+}
+fn graphics(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(card) = &st.card else { return ui.center("Asking the driver…", a, 13.0, 400, c.dim) };
+    let r = a.cut_top(TILE - 10.0);
+    a.cut_top(10.0);
+    ui.card(r);
+    let mut q = r.inset(14.0, 8.0);
+    let v = card.used as f32 / card.total.max(1) as f32;
+    let mut line = q.cut_top(20.0);
+    ui.right(&format!("{} / {}", bytes(card.used), bytes(card.total)), line.cut_right(180.0), 12.5, 600, c.text);
+    ui.text("VRAM", line, 12.0, 400, c.dim);
+    let b = rect(q.x, q.bottom() - 8.0, q.w, 7.0);
+    ui.p.fill(b, 3.5, c.track);
+    ui.p.fill(rect(b.x, b.y, (b.w * v.min(1.0)).max(7.0), b.h), 3.5, load_color(&c, v));
+    let all = facts(card);
+    if all.is_empty() {
+        return ui.center("The driver does not tell more than this", a, 12.5, 400, c.dim);
+    }
+    for two in all.chunks(2) {
+        for (r, (name, v)) in a.cut_top(TILE - 10.0).columns(2, 10.0).into_iter().zip(two) {
+            ui.card(r);
+            ui.text(name, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 17.0), 12.0, 400, c.dim);
+            ui.text(v, rect(r.x + 14.0, r.y + 25.0, r.w - 20.0, 21.0), 14.5, 600, c.text);
+        }
+        a.cut_top(10.0);
+    }
+}
+
+/// The top of the panel of the graphics card, which stays while its tabs change.
+pub fn head(ui: &mut Ui) {
+    let st = ui.st;
+    let mut a = ui.p.area().inset(PAD, PAD);
+    title(ui, &mut a, "GPU", st.card.as_ref().map_or("", |c| &c.name));
+    let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
+    ui.tabs(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
+    a.cut_top(10.0);
+    load(ui, &mut a, st.stats.gpu, &mut st.gpu.iter().copied());
+}
+/// How busy something is, and has been.
+fn load(ui: &mut Ui, a: &mut Rect, v: f32, all: &mut dyn Iterator<Item = f32>) {
+    let c = ui.c;
+    let mut r = a.cut_top(80.0);
+    a.cut_top(12.0);
+    ui.card(r);
+    r = r.inset(14.0, 12.0);
+    ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+    let mut h: Vec<f32> = all.collect();
+    while h.len() < 60 {
+        h.insert(0, 0.0);
+    }
+    ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+}
+
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
     ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
-}
-
-fn steam(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let mut keys = a.cut_bottom(34.0);
-    if let Some(p) = &st.steam {
-        let (glyph, label) = if p.paused { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-        ui.button(keys.cut_left((keys.w - 10.0) / 2.0), Some(glyph), label, if p.paused { Kind::Primary } else { Kind::Normal }, Act::SteamHold(!p.paused));
-        keys.cut_left(10.0);
-    }
-    ui.button(keys, None, "Open Steam", Kind::Normal, Act::Steam);
-    a.cut_bottom(12.0);
-    let Some(p) = &st.steam else {
-        title(ui, &mut a, "Steam", "");
-        ui.center("Nothing is downloading", a, 13.0, 400, c.dim);
-        return;
-    };
-    if let Some((_, b)) = &st.steam_picture {
-        ui.p.image(b, a.cut_top(BANNER), 14.0, 1.0);
-        a.cut_top(14.0);
-    }
-    title(ui, &mut a, &p.name, "Steam");
-    let mut r = a.cut_top(60.0);
-    a.cut_top(12.0);
-    ui.text(&percent(p.part()), r.cut_left(86.0), 26.0, 600, c.text);
-    let mut q = r.inset(0.0, 11.0);
-    ui.right(&format!("{} / {}", bytes(p.done), bytes(p.total)), q.cut_top(20.0), 12.5, 400, c.dim);
-    let b = rect(q.x, q.bottom() - 9.0, q.w, 7.0);
-    ui.p.fill(b, 3.5, c.track);
-    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(7.0), b.h), 3.5, if p.paused { c.faint } else { c.accent });
-    let r = a.cut_top(104.0);
-    a.cut_top(12.0);
-    ui.card(r);
-    let peak = st.steam_speeds.iter().copied().fold(64.0 * 1024.0, f32::max);
-    let mut h: Vec<f32> = st.steam_speeds.iter().map(|v| v / peak).collect();
-    while h.len() < 60 {
-        h.insert(0, 0.0);
-    }
-    ui.p.chart(rect(r.x + 12.0, r.y + 22.0, r.w - 24.0, r.h - 32.0), &h, 2.0, c.accent, true);
-    ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-    let now = if p.paused {
-        tr("Paused").into()
-    } else if p.speed > 0.0 {
-        speed(st, p.speed)
-    } else {
-        "–".into()
-    };
-    let left = p.left().map_or("–".into(), |s| span(s.max(1)));
-    for (r, (l, v)) in a.columns(2, 10.0).into_iter().zip([("Speed", now), ("Time left", left)]) {
-        ui.card(r);
-        ui.text(l, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 18.0), 12.0, 400, c.dim);
-        ui.text(&v, rect(r.x + 14.0, r.y + 27.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
-        if l == "Speed" {
-            let other = if st.cfg.bar.rate == Rate::Bits { Rate::Bytes } else { Rate::Bits };
-            ui.spot(r, "Switch between MB/s and Mbps", 14.0, Act::Set(std::rc::Rc::new(move |c| c.bar.rate = other))).tip = Some("MB/s or Mbps".into());
-        }
-    }
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
@@ -141,22 +169,23 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
+            let foot = a.cut_bottom(34.0);
+            a.cut_bottom(10.0);
             top(ui, a, By::Memory);
+            let label = if st.cleaning_memory { "Cleaning…" } else { "Clean memory" };
+            ui.button(foot, Some(g::MEMORY), label, Kind::Normal, if st.cleaning_memory { Act::None } else { Act::CleanMemory });
         }
-        Island::Cpu | Island::Gpu => {
-            let (name, v, all, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { ("GPU", st.stats.gpu, &st.gpu, By::Gpu) };
-            title(ui, &mut a, name, "");
-            let mut r = a.cut_top(80.0);
-            a.cut_top(12.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = all.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
+        Island::Gpu => {
+            a.cut_top(TABS);
+            match st.gpu_tab {
+                GpuTab::Card => graphics(ui, a),
+                GpuTab::Programs => top(ui, a, By::Gpu),
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
-            top(ui, a, by);
+        }
+        Island::Cpu => {
+            title(ui, &mut a, tr("Processor"), "");
+            load(ui, &mut a, st.stats.cpu, &mut st.cpu.iter().copied());
+            top(ui, a, By::Cpu);
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -172,12 +201,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
             ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            let cards = a.cut_top(66.0);
+            for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
                 ui.card(r);
-                ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
+                ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(st, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
+            a.cut_top(12.0);
+            net_apps(ui, a);
         }
         Island::Disk => {
             title(ui, &mut a, tr("Disks"), "");
@@ -201,14 +233,26 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai if st.cfg.ai.chat => ai_drawer(ui, a),
         Island::Ai => limits(ui, a),
+        Island::Batteries => {
+            title(ui, &mut a, "Device batteries", "");
+            if st.device_batteries().is_empty() {
+                let message = if st.peripheral_batteries.is_none() { "Refreshing…" } else { "No device battery readings" };
+                ui.center(message, a, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, battery_rows_height(st)));
+            }
+        }
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Custom => custom(ui, a),
-        Island::Steam => steam(ui, a),
+        Island::Steam => super::steam::draw(ui),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), if st.wall_engine_running { "Wallpaper Engine" } else { "" });
-            let has_engine = st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p));
-            if has_engine && !st.wall_engine_running {
+            let show_engine = st.cfg.bar.wallpaper_engine;
+            let engine_running = show_engine && st.wall_engine_running;
+            let engine_installed = show_engine && st.wall_engine;
+            title(ui, &mut a, tr("Wallpaper"), if engine_running { "Wallpaper Engine" } else { "" });
+            let has_engine = show_engine && (st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p)));
+            if has_engine && !engine_running {
                 let tabs = [
                     ("All".to_string(), st.wall_tab == WallTab::All, Act::WallTab(WallTab::All)),
                     ("Wallpaper Engine".to_string(), st.wall_tab == WallTab::Engine, Act::WallTab(WallTab::Engine)),
@@ -221,7 +265,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            if st.wall_engine_running {
+            if engine_running {
                 let cols = foot.columns(2, 8.0);
                 if st.wall_paused {
                     ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
@@ -229,7 +273,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
                 }
                 ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
-            } else if st.wall_engine {
+            } else if engine_installed {
                 let cols = foot.columns(2, 8.0);
                 ui.button(cols[0], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
                 ui.button(cols[1], None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
@@ -237,7 +281,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             }
             let items = st.shown_wallpapers();
-            if items.is_empty() && (st.wall_engine_running || st.wall_tab == WallTab::Engine) {
+            if items.is_empty() && show_engine && (engine_running || st.wall_tab == WallTab::Engine) {
                 ui.empty(a, g::PICTURE, "No Wallpaper Engine wallpapers", "Subscribe or create one in Wallpaper Engine");
             } else {
                 ui.out.body = Some((a, items.len().div_ceil(3) as f32 * 88.0));
@@ -288,8 +332,9 @@ fn top(ui: &mut Ui, mut a: Rect, by: By) {
     a.cut_top(6.0);
     let mut list = st.top.clone();
     sort(&mut list, by);
+    let row = (a.h / TOP as f32).clamp(38.0, 46.0);
     for p in list.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
+        let mut r = a.cut_top(row);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         let v = match by {
@@ -298,6 +343,25 @@ fn top(ui: &mut Ui, mut a: Rect, by: By) {
             By::Gpu => share(p.gpu),
         };
         ui.right(&v, r.cut_right(74.0), 12.5, 600, c.text);
+        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+    }
+}
+
+fn net_apps(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.text("Using the network", a.cut_top(28.0), 12.5, 600, c.dim);
+    a.cut_top(6.0);
+    if st.net_apps.is_empty() {
+        ui.center("No active connections", a, 12.5, 400, c.faint);
+        return;
+    }
+    for p in st.net_apps.iter().take(TOP) {
+        let mut r = a.cut_top(38.0);
+        ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
+        r.cut_left(10.0);
+        let rate = p.down + p.up;
+        let (label, col) = if rate >= 1.0 { (speed(st, rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
+        ui.right(&label, r.cut_right(86.0), 12.5, if rate >= 1.0 { 600 } else { 400 }, col);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -1089,8 +1153,8 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     if shot.h <= 0.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, if ui.c.dark { smooth_core::color::Color::BLACK.alpha(0.38) } else { ui.c.card });
     if ui.st.thumb_failed.borrow().contains(&w.hwnd) {
+        ui.p.fill(shot, 9.0, if ui.c.dark { smooth_core::color::Color::BLACK.alpha(0.38) } else { ui.c.card });
         if let Some(id) = owner {
             if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
                 if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
@@ -1108,9 +1172,67 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     ui.out.thumbs.push((w.hwnd, shot));
 }
 
+pub(super) fn battery_rows_height(st: &State) -> f32 {
+    BATTERY_ROW * st.device_batteries().len() as f32
+}
+
+pub(super) fn battery_rows(ui: &mut Ui, mut a: Rect) {
+    let c = ui.c;
+    for d in ui.st.device_batteries() {
+        let row = a.cut_top(BATTERY_ROW).inset(12.0, 2.0);
+        let level = d.level_label().unwrap_or_default();
+        let sub = if !d.live {
+            "Last known"
+        } else if !d.detail.is_empty() {
+            &d.detail
+        } else if d.charging {
+            "Charging"
+        } else {
+            ""
+        };
+        ui.info(row, &d.name, battery_row_status(d, &level));
+        let mut r = row;
+        let col = if d.live { c.text } else { c.dim };
+        let glyph = device_battery_glyph(d);
+        ui.p.icon(glyph, r.cut_left(20.0), 17.0, col);
+        r.cut_left(12.0);
+        if !level.is_empty() {
+            let width = (ui.p.measure(&level, 12.5, 600) + 10.0).min(r.w / 3.0);
+            ui.right(&level, r.cut_right(width), 12.5, 600, col);
+            r.cut_right(8.0);
+        }
+        if sub.is_empty() {
+            ui.text(&d.name, r, 13.0, 600, col);
+        } else {
+            ui.text(&d.name, rect(r.x, r.y + 2.0, r.w, 20.0), 13.0, 600, col);
+            ui.text(sub, rect(r.x, r.y + 21.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
+    }
+}
+
+fn battery_row_status(d: &smooth_core::battery::Peripheral, level: &str) -> String {
+    let mut parts = Vec::new();
+    if !level.is_empty() {
+        parts.push(level);
+    }
+    if d.live && !d.detail.is_empty() {
+        parts.push(d.detail.as_str());
+    }
+    if d.charging {
+        parts.push("Charging");
+    } else if !d.live {
+        parts.push("Last known");
+    }
+    parts.join(", ")
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Batteries) {
+        battery_rows(ui, a);
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         if st.t3_chat.tab == AiTab::Chat {
             t3_chat_body(ui);
@@ -1122,6 +1244,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::Steam) {
+        return super::steam::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

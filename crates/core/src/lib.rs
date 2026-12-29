@@ -1,11 +1,13 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agents;
+pub mod battery;
 pub mod bubble;
 pub mod calc;
 pub mod codes;
 pub mod config;
 pub mod convert;
 pub mod date;
+pub mod download;
 pub mod edit;
 pub mod feeds;
 pub mod i18n;
@@ -34,8 +36,3 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Smooth";
-/// What this edition calls itself in front of people. Files, settings and the entry for starting with Windows keep the
-/// name above, so that only one Smooth is ever in charge of the taskbar.
-pub const EDITION: &str = "Smooth Light";
-/// The version of Smooth it is made from, and its own number.
-pub const EDITION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-light.4");
