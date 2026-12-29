@@ -1,3 +1,27 @@
+## New in 0.7.0-light.1
+
+### Fixed
+
+- Dragging files or text over the bar no longer closes Smooth. This was broken in light.8 and light.9.
+- Tray icons that were missing until Smooth was started again are asked for once more, and pinned ones are known again after a restart.
+- The bar no longer leaves and comes back when a screenshot tool covers the screen, and it hides where Lossless Scaling fills the screen.
+- A maximised Windows Terminal leaves no gap at the edge, and the login code is taken instead of an order number next to it.
+
+### New from Smooth 0.7.0
+
+- The bar can stand upright at the left or the right edge: Settings → Bar → Place on the screen.
+- 40 languages. Arabic and Persian are laid out from right to left.
+- USB sticks and external disks can be opened and ejected in the quick settings.
+- AI limits show the session and the week together, and several accounts of Claude Code. The pill can tell about Copilot and OpenCode, too.
+- A hidden bar can come out when a program wants attention, and apps whose tray icon blinks turn amber.
+- The menu of an app lists the files it opened last. A right click on a message keeps its app quiet from then on.
+- A second calendar below the days, the weather of where you are, and a tile for the second screen as with Win+P.
+
+### Good to know
+
+- The clipboard list is encrypted on the disk now. If you go back to an older version, it starts with an empty list.
+- The stats pill, the graphics card, the animations, the notification island, Steam and Liquid Glass are those of Smooth Light, as before.
+
 ## New in 0.6.1-light.9
 
 ### Fixed

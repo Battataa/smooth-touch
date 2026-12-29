@@ -6,6 +6,7 @@ use crate::views::{self, topic, Still};
 use smooth_compose::glass::{fade, go, scale, zoom, Slide};
 use smooth_compose::parts::{glide, push, settle, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use smooth_compose::play;
+use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::{Edge, PressStyle};
@@ -124,6 +125,8 @@ struct Body {
     pushed: Option<(Instant, f32, f32, Spring)>,
     /// Whose list it is, if it is the list of a day.
     day: Option<Date>,
+    /// Read from right to left, so its mark is on the left.
+    rtl: bool,
     out: Out,
 }
 
@@ -173,6 +176,7 @@ impl Body {
             centre: None,
             pushed: None,
             day,
+            rtl: cx.st.rtl,
             out: Out::default(),
         })
     }
@@ -211,7 +215,7 @@ impl Body {
                     } else {
                         views::body(&mut ui, w);
                     }
-                    *out = ui.out;
+                    *out = ui.done();
                 })
             })?;
             if fresh {
@@ -435,12 +439,13 @@ impl Body {
     fn limit(&self) -> f32 {
         (self.total - self.area.h).max(0.0)
     }
-    /// Put the mark on the right edge where the scrolling has got to.
+    /// Put the mark on the edge where lines end, as far down as the scrolling has got to.
     fn mark(&self, k: f32, spring: Option<Spring>) -> Result<()> {
         let (y, h) = self.marked();
         let w = if self.held { 6.0 } else { 3.0 };
         self.thumb.SetSize(Vector2 { X: (w * k).round(), Y: h * k })?;
-        glide(&self.thumb, ((self.area.w - w - 1.0) * k).round(), y * k, spring)
+        let x = if self.rtl { 1.0 } else { self.area.w - w - 1.0 };
+        glide(&self.thumb, (x * k).round(), y * k, spring)
     }
     /// Where the mark is, and how long.
     fn marked(&self) -> (f32, f32) {
@@ -760,7 +765,7 @@ impl Page {
                 Some(part) => views::draw_still(&mut ui, part, w),
                 None => views::draw(&mut ui, w),
             }
-            out = ui.out;
+            out = ui.done();
         })?;
         self.out = out;
         self.hollow(cx, glass)?;
@@ -961,7 +966,7 @@ impl Page {
                     if let Some(m) = self.marquee.take() {
                         self.part_out(cx, m.2.visual.cast()?, soft)?;
                     }
-                    let m = Marquee::new(cx.gfx, r, k, &t, s)?;
+                    let m = Marquee::new(cx.gfx, r, k, &t, s, cx.st.rtl && reads_rtl(&t))?;
                     if soft {
                         fade(&m.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
@@ -993,7 +998,7 @@ impl Page {
                 let now = format!("{t}\n{:?}", s.color);
                 if let Some(v) = self.verse.as_mut().filter(|v| v.1 != now) {
                     let (on, time) = cx.motion.verse();
-                    v.2.show(cx.gfx, k, &t, s, on, time)?;
+                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
                     v.1 = now;
                 }
             }
@@ -1026,6 +1031,8 @@ impl Page {
     fn sprites(&mut self, cx: &Cx) -> Result<()> {
         let k = cx.scale;
         let (pics, dots) = (self.pics.Children()?, self.dots.Children()?);
+        let edge = cx.st.cfg.bar.edge;
+        let (long, deep) = edge.turn((self.size.w, self.size.h));
         let list = std::mem::take(&mut self.out.sprites);
         let (first, mut came) = (self.sprites.is_empty(), false);
         let mut old = std::mem::take(&mut self.sprites);
@@ -1039,7 +1046,7 @@ impl Page {
             match &s.draw {
                 Drawn::Dot(col) => {
                     if live.dot.is_none() {
-                        let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
+                        let f = Frame::new(cx.gfx, edge.turn((long * 4.0, deep * 2.0)), 0.0, *col)?;
                         dots.InsertAtBottom(&f.visual)?;
                         live.dot = Some(f);
                     }
@@ -1072,9 +1079,9 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw.turns() || cover { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if s.draw.turns() || cover { (0.5, 0.5) } else { edge.anchor() };
                         let (x, y) = if cover { cx.st.lifted_grip } else { (0.0, 0.0) };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0 + x * k, Y: ground + y * k, Z: 0.0 })?;
+                        l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0 + x * k, Y: r.h * ground.1 + y * k, Z: 0.0 })?;
                     }
                     // It was as large under the pointer already, and stays so until it is let go.
                     if cover && !cx.motion.reduced {
@@ -1087,7 +1094,7 @@ impl Page {
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, views::bar::growth(cx.st, k))?;
+                            cx.lens.attach(&holder.cast()?, views::bar::growth(cx.st, k), edge.upright())?;
                         }
                     }
                     if cover {
@@ -1142,27 +1149,23 @@ impl Page {
         }
         Ok(())
     }
-    /// Hold a sprite under the pointer, in front of the others. Without `y` it stays in its row.
-    pub fn carry(&mut self, key: &str, x: f32, y: Option<f32>, k: f32) -> Result<()> {
+    /// Hold a sprite under the pointer, in front of the others. `at`: where along the bar its middle is. Without `y` it
+    /// stays in its row, and with it that is where it is on the page.
+    pub fn carry(&mut self, edge: Edge, key: &str, at: f32, y: Option<f32>, k: f32) -> Result<()> {
         if self.held.as_deref() != Some(key) {
             self.held = Some(key.into());
             self.raise_held()?;
         }
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
-            let y = y.map_or(s.r.y, |y| y - s.r.h / 2.0);
-            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (y * k).round(), None)?;
+            let r = match y {
+                Some(y) => rect(at - s.r.w / 2.0, y - s.r.h / 2.0, s.r.w, s.r.h),
+                None => edge.slide(s.r, at - edge.turn((s.r.w, s.r.h)).0 / 2.0),
+            };
+            glide(&l.0, (r.x * k).round(), (r.y * k).round(), None)?;
         }
         Ok(())
     }
 
-    /// The side of a picture that is towards the edge of the screen.
-    fn ground(&self, cx: &Cx, h: f32) -> f32 {
-        if cx.st.cfg.bar.edge == Edge::Bottom {
-            h
-        } else {
-            0.0
-        }
-    }
     /// The pictures of what changes places, and where they are.
     #[cfg(test)]
     pub fn tiles(&self) -> HashMap<String, (Visual, Rect)> {
@@ -1175,7 +1178,7 @@ impl Page {
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
-        let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
+        let up = |by: f32| cx.st.cfg.bar.edge.inward(by * cx.scale);
         let v: Visual = l.visual.cast()?;
         let press = cx.st.cfg.look.press;
         match p {
@@ -1196,13 +1199,13 @@ impl Page {
             Poke::Hop(high) => {
                 let dur = cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0));
                 match press {
-                    PressStyle::Macos => play::dock_bounce(&v, high * up, dur),
-                    _ => play::hop(&v, high * up, dur),
+                    PressStyle::Macos => play::dock_bounce(&v, up(high), dur),
+                    _ => play::hop(&v, up(high), dur),
                 }
             }
             Poke::Dip => match press {
-                PressStyle::Bubbly => play::dip(&v, 7.0 * up, cx.motion.bounce()),
-                PressStyle::Macos => play::dip(&v, 3.0 * up, cx.motion.feedback()),
+                PressStyle::Bubbly => play::dip(&v, up(-7.0), cx.motion.bounce()),
+                PressStyle::Macos => play::dip(&v, up(-3.0), cx.motion.feedback()),
                 PressStyle::Windows => scale(&v, Some(0.92), 1.0, cx.motion.panel(), Duration::ZERO),
             },
         }
@@ -1285,7 +1288,8 @@ impl Page {
         let b = self.body.as_ref().filter(|b| b.area.contains(x, y))?;
         let (x, y) = (x - b.area.x, y - b.area.y + b.scroll);
         let (i, r) = b.out.pin_cells.iter().enumerate().find(|(_, r)| r.contains(x, y))?;
-        Some(Zone::at(i, (x - r.x) / r.w, (y - r.y) / r.h))
+        let along = (x - r.x) / r.w;
+        Some(Zone::at(i, if b.rtl { 1.0 - along } else { along }, (y - r.y) / r.h))
     }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
@@ -1363,7 +1367,7 @@ impl Page {
             }
         }
         let glow = p.filter(|_| rises.is_none()).and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
-        let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.motion.reduced);
+        let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.st.cfg.bar.edge.upright() && !cx.motion.reduced);
         // It is simply where the pointer is, on everything there is. Nothing slides after it.
         let time = cx.motion.content_in().mul_f32(0.6);
         match glow {
@@ -1488,7 +1492,7 @@ impl Page {
     pub fn edge(&self, x: f32, y: f32) -> Option<f32> {
         let b = self.body.as_ref().filter(|b| b.limit() > 0.0)?;
         let ((top, h), down) = (b.marked(), y - b.area.y);
-        let on = rect(b.area.right() - GRIP, b.area.y, GRIP, b.area.h).contains(x, y);
+        let on = rect(if b.rtl { b.area.x } else { b.area.right() - GRIP }, b.area.y, GRIP, b.area.h).contains(x, y);
         on.then(|| if (top..=top + h).contains(&down) { down - top } else { h / 2.0 })
     }
     /// The pointer has come to that edge, or left it.
@@ -1655,7 +1659,7 @@ impl Surface {
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: if self.row.is_some() { 24.0 } else { views::radius(cx.st, &self.what, r.h) } * cx.scale }
+        Shape { rect: px(r, cx.scale), radius: if self.row.is_some() { 24.0 } else { views::radius(cx.st, &self.what, (r.w, r.h)) } * cx.scale }
     }
     /// Find the icon on the current page, including its scroll offset and monitor scale.
     pub fn folder_icon(&self, id: u32, scale: f32) -> Option<Shape> {

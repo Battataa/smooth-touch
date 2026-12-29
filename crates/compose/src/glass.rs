@@ -68,8 +68,8 @@ pub struct GlassStyle {
     /// None at all, if nobody wants one.
     pub shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
-    /// How far down it falls; less than nothing is up.
-    shadow_drop: f32,
+    /// How far to the right and down it falls.
+    shadow_drop: (f32, f32),
     pub frost_blur: f32,
     pub liquid: Option<Liquid>,
     pub raw_wall: Option<Rc<Bitmap>>,
@@ -91,13 +91,13 @@ pub struct GlassOptions {
     pub liquid: Option<Liquid>,
     pub raw_wall: Option<Rc<Bitmap>>,
     pub dark: bool,
-    /// Whether the shadow falls upwards, for a bar at the top.
-    pub up: bool,
+    /// Where the shadow falls: one pixel that way.
+    pub way: (f32, f32),
 }
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, opts: GlassOptions) -> Result<GlassStyle> {
-        let GlassOptions { backdrop, scale, shadow_strength: strength, shadow_radius: radius, round, blur, liquid, raw_wall, dark, up } = opts;
+        let GlassOptions { backdrop, scale, shadow_strength: strength, shadow_radius: radius, round, blur, liquid, raw_wall, dark, way } = opts;
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
         let strength = strength.clamp(0.0, 1.0);
@@ -118,7 +118,7 @@ impl GlassStyle {
         };
         let drop = (shadow_reach * 0.18).round();
         let live_mode = matches!(backdrop, Backdrop::Live);
-        Ok(GlassStyle { backdrop, shadow, shadow_reach, shadow_drop: if up { -drop } else { drop }, frost_blur, liquid, raw_wall, scale, dark, live_mode })
+        Ok(GlassStyle { backdrop, shadow, shadow_reach, shadow_drop: (way.0 * drop, way.1 * drop), frost_blur, liquid, raw_wall, scale, dark, live_mode })
     }
 }
 
@@ -520,7 +520,7 @@ pub struct Glass {
     bare: Cell<bool>,
     /// Whether it throws a shadow, while it is not bare.
     shaded: Cell<bool>,
-    lifted: Cell<f32>,
+    lifted: Cell<(f32, f32)>,
     /// How much higher and rounder it is under the lens.
     swells: Cell<(f32, f32)>,
     /// How much of that there is, 0 to 1: the strength of the lens, followed here for the picture in the glass.
@@ -573,7 +573,7 @@ impl Glass {
         let pos2 = expr(&HSTRING::from(POS))?;
         let pos3 = expr(&HSTRING::from("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?;
         let size = expr(h!("Vector2(g.w, g.h)"))?;
-        let radius = expr(h!("Vector2(Min(g.r, g.h / 2), Min(g.r, g.h / 2))"))?;
+        let radius = expr(h!("Vector2(Min(g.r, Min(g.w, g.h) / 2), Min(g.r, Min(g.w, g.h) / 2))"))?;
 
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.StartAnimation(h!("Offset"), &pos2)?;
@@ -623,7 +623,7 @@ impl Glass {
         let line = c.CreateRoundedRectangleGeometry()?;
         line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
         line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, g.h / 2) - 0.5, 0), Max(Min(g.r, g.h / 2) - 0.5, 0))"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0), Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0))"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
@@ -660,7 +660,7 @@ impl Glass {
             pressed: Cell::new(false),
             bare: Cell::new(false),
             shaded: Cell::new(true),
-            lifted: Cell::new(0.0),
+            lifted: Cell::new((0.0, 0.0)),
             swells: Cell::new((0.0, 0.0)),
             swollen: RefCell::new(Moving::new(0.0)),
             fade_until: Cell::new(None),
@@ -951,7 +951,7 @@ impl Glass {
         if let Some(brush) = &s.shadow {
             let r = s.shadow_reach;
             self.shadow.SetBrush(brush)?;
-            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {}, 0)", r - s.shadow_drop)))?)?;
+            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - s.shadow_drop.0, r - s.shadow_drop.1)))?)?;
             self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
             self.shadow.SetIsVisible(true)
         } else {
@@ -1176,12 +1176,16 @@ impl Glass {
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
         scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
     }
-    /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
-    pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
-        if self.lifted.replace(dy) == dy {
-            return Ok(());
+    /// Rise towards the pointer by so many pixels; none to lie down again.
+    pub fn lift(&self, by: (f32, f32), on: Option<Spring>) -> Result<()> {
+        let was = self.lifted.replace(by);
+        if was.0 != by.0 {
+            go(&self.root, h!("Offset.X"), None, by.0, on, Duration::ZERO)?;
         }
-        go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
+        if was.1 != by.1 {
+            go(&self.root, h!("Offset.Y"), None, by.1, on, Duration::ZERO)?;
+        }
+        Ok(())
     }
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
@@ -1319,6 +1323,10 @@ pub fn put(o: &impl Interface, name: &HSTRING, v: f32) -> Result<()> {
 /// Send one number of something to a value: on a spring that starts from where it is, as fast as it
 /// moves, or from `from`; without a spring at once. It sets out `after` a while.
 pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
+    go_at(o, name, from, to, on, after, None)
+}
+/// The same with a speed of its own to set out with.
+pub fn go_at(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration, speed: Option<f32>) -> Result<()> {
     let o: CompositionObject = o.cast()?;
     let c = o.Compositor()?;
     // A spring without a way to go would not even start, and leave everything as it is.
@@ -1331,6 +1339,9 @@ pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Op
     a.SetFinalValue(&single(to)?)?;
     if let Some(f) = from {
         a.SetInitialValue(&single(f)?)?;
+    }
+    if let Some(v) = speed {
+        a.SetInitialVelocity(v)?;
     }
     if !after.is_zero() {
         a.SetDelayTime(span(after))?;
