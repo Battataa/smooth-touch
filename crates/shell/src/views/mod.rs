@@ -167,6 +167,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::NotifIsland(seq) => (format!("ni:{seq}"), String::new()),
+        What::Widget(I::Gpu) => (format!("gpu{:?}", st.gpu_tab), String::new()),
         What::Widget(I::Ai) => (
             "ai".into(),
             format!(
@@ -181,6 +182,7 @@ pub fn key(st: &State, monitor: isize, w: &What) -> Key {
     };
     let at = match w {
         What::Start => start::searching(st) as i32,
+        What::Widget(I::Gpu) => st.gpu_tab as i32,
         _ => 0,
     };
     Key { shell, content, at }
@@ -285,16 +287,20 @@ pub enum Still {
     Marker,
     /// One of the buttons of an island, also while that is a panel.
     Button(usize),
+    /// The top of a panel with tabs. Only what is below slides from one to the other.
+    Head,
 }
 /// `row`: whether the panel has the buttons of its island.
 pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
-    match w {
+    let mut all: Vec<_> = match w {
         _ if row || matches!(w, What::Island(i) if keeps_row(st, ctx.monitor, *i)) => {
             [Still::Row, Still::Marker].into_iter().chain((0..bar::buttons(st, sh, ctx, row_of(st, ctx.monitor, w), None).len()).map(Still::Button)).collect()
         }
         What::Start => vec![Still::Field],
         _ => vec![],
-    }
+    };
+    all.extend((*w == What::Widget(Island::Gpu)).then_some(Still::Head));
+    all
 }
 pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
     match s {
@@ -302,6 +308,7 @@ pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
         Still::Row => bar::capsule(ui),
         Still::Marker => bar::marker(ui, w),
         Still::Button(i) => bar::button(ui, w, i),
+        Still::Head => widgets::head(ui),
     }
 }
 /// All of it in one picture.
@@ -312,6 +319,9 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
     }
     if *w == What::Start {
         start::field(ui);
+    }
+    if *w == What::Widget(Island::Gpu) {
+        widgets::head(ui);
     }
 }
 /// How wide the panels with those buttons are.

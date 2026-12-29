@@ -32,11 +32,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
             Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => {
-                let below = match st.gpu_tab {
-                    GpuTab::Programs => 34.0 + TOP as f32 * 38.0,
-                    GpuTab::Card => TILE + (st.card.as_ref().map_or(4, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0).max(24.0),
-                };
-                (340.0, (PAD * 2.0 + 30.0 + 44.0 + 92.0 + below).min(max))
+                // As high with either tab, and as what the driver tells may need.
+                let card = TILE + st.card.as_ref().map_or(8, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0;
+                (340.0, (PAD * 2.0 + TABS + card.max(34.0 + TOP as f32 * 38.0)).min(max))
             }
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 12.0 + 34.0 + TOP as f32 * 38.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
@@ -63,6 +61,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
+/// The title, the tabs and the load of the graphics card.
+const TABS: f32 = 30.0 + 44.0 + 92.0;
 /// A place for one fact, and the room below it.
 const TILE: f32 = 62.0;
 /// What the driver tells, in words. What it does not know is left out.
@@ -115,6 +115,31 @@ fn graphics(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+/// The top of the panel of the graphics card, which stays while its tabs change.
+pub fn head(ui: &mut Ui) {
+    let st = ui.st;
+    let mut a = ui.p.area().inset(PAD, PAD);
+    title(ui, &mut a, "GPU", st.card.as_ref().map_or("", |c| &c.name));
+    let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
+    ui.tabs(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
+    a.cut_top(10.0);
+    load(ui, &mut a, st.stats.gpu, &mut st.gpu.iter().copied());
+}
+/// How busy something is, and has been.
+fn load(ui: &mut Ui, a: &mut Rect, v: f32, all: &mut dyn Iterator<Item = f32>) {
+    let c = ui.c;
+    let mut r = a.cut_top(80.0);
+    a.cut_top(12.0);
+    ui.card(r);
+    r = r.inset(14.0, 12.0);
+    ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+    let mut h: Vec<f32> = all.collect();
+    while h.len() < 60 {
+        h.insert(0, 0.0);
+    }
+    ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+}
+
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
@@ -150,30 +175,17 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let label = if st.cleaning_memory { "Cleaning…" } else { "Clean memory" };
             ui.button(foot, Some(g::MEMORY), label, Kind::Normal, if st.cleaning_memory { Act::None } else { Act::CleanMemory });
         }
-        Island::Cpu | Island::Gpu => {
-            let (name, v, all, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { ("GPU", st.stats.gpu, &st.gpu, By::Gpu) };
-            let card = st.card.as_ref().filter(|_| i == Island::Gpu && st.gpu_tab == GpuTab::Card);
-            title(ui, &mut a, name, card.map_or("", |c| &c.name));
-            if i == Island::Gpu {
-                let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
-                ui.segments(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
-                a.cut_top(10.0);
+        Island::Gpu => {
+            a.cut_top(TABS);
+            match st.gpu_tab {
+                GpuTab::Card => graphics(ui, a),
+                GpuTab::Programs => top(ui, a, By::Gpu),
             }
-            let mut r = a.cut_top(80.0);
-            a.cut_top(12.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = all.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
-            }
-            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
-            if i == Island::Gpu && st.gpu_tab == GpuTab::Card {
-                graphics(ui, a);
-            } else {
-                top(ui, a, by);
-            }
+        }
+        Island::Cpu => {
+            title(ui, &mut a, tr("Processor"), "");
+            load(ui, &mut a, st.stats.cpu, &mut st.cpu.iter().copied());
+            top(ui, a, By::Cpu);
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -320,8 +332,9 @@ fn top(ui: &mut Ui, mut a: Rect, by: By) {
     a.cut_top(6.0);
     let mut list = st.top.clone();
     sort(&mut list, by);
+    let row = (a.h / TOP as f32).clamp(38.0, 46.0);
     for p in list.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
+        let mut r = a.cut_top(row);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         let v = match by {

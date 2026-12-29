@@ -314,6 +314,7 @@ pub struct Page {
     body: Option<Body>,
     hover: Option<Frame>,
     ring: Option<Frame>,
+    under: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
@@ -360,6 +361,7 @@ impl Page {
             body: None,
             hover: None,
             ring: None,
+            under: None,
             focus: None,
             caret: None,
             wave: None,
@@ -395,21 +397,19 @@ impl Page {
             self.size = p;
             self.tie(glass)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.ring.take(), self.under.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
+            if let Some(r) = self.row {
+                ui.p.room = if r.y > at.h / 2.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.bottom(), at.w, at.h - r.bottom()) };
+            }
             match self.part {
                 Some(part) => views::draw_still(&mut ui, part, w),
-                None => {
-                    if let Some(r) = self.row {
-                        ui.p.room = if r.y > at.h / 2.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.bottom(), at.w, at.h - r.bottom()) };
-                    }
-                    views::draw(&mut ui, w)
-                }
+                None => views::draw(&mut ui, w),
             }
             out = ui.out;
         })?;
@@ -482,12 +482,19 @@ impl Page {
             if self.still.len() == i {
                 self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
             }
+            if self.still[i].part != Some(*part) {
+                let other = Page { part: Some(*part), ..Page::new(cx, glass)? };
+                std::mem::replace(&mut self.still[i], other).remove(glass);
+            }
             let s = &mut self.still[i];
             let mut place = strip;
+            if *part == Still::Head {
+                (place, s.row) = (rect(0.0, 0.0, at.w, at.h), self.row);
+            }
             let spot = match part {
                 Still::Row | Still::Marker => Some(None),
                 Still::Button(n) => buttons.get(*n).map(Some),
-                Still::Field => None,
+                Still::Field | Still::Head => None,
             };
             if let Some(b) = spot {
                 // As wide as the island is without a panel, and the room it has beyond that.
@@ -573,6 +580,21 @@ impl Page {
             }
             None => {
                 if let Some(f) = self.ring.take() {
+                    self.drop_part(&f.visual);
+                }
+            }
+        }
+        match self.out.under {
+            Some((r, q)) => {
+                if self.under.is_none() {
+                    let f = Frame::new(cx.gfx, area, 0.0, pal.raised)?;
+                    kids.InsertAtBottom(&f.visual)?;
+                    self.under = Some(f);
+                }
+                self.under.as_ref().unwrap().go(px(r, k), q * k, cx.motion.slide(), Duration::ZERO)?;
+            }
+            None => {
+                if let Some(f) = self.under.take() {
                     self.drop_part(&f.visual);
                 }
             }
@@ -1172,6 +1194,9 @@ impl Surface {
             let same = self.page.still.first().and_then(|s| s.part) == still.first().copied();
             let kept = if same && (!other || matches!(still[..], [Still::Row, ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
             let stays = !kept.is_empty();
+            // The tabs belong to their panel, and leave with it.
+            let (heads, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(|s| other && s.part == Some(Still::Head));
+            self.page.still.extend(heads);
             next.still = kept;
             next.paint(cx, &self.glass, what, r, false)?;
             if let Some(t) = turn {
@@ -1244,7 +1269,8 @@ impl Surface {
                 (across, dy * self.page.size.h.min(next.size.h))
             }
         };
-        let still = next.still.iter_mut().filter(|_| !stays).map(|s| &mut s.slide);
+        let other = before.0 != self.what;
+        let still = next.still.iter_mut().filter(|s| !stays || other && s.part == Some(Still::Head)).map(|s| &mut s.slide);
         for s in [&mut next.slide].into_iter().chain(still) {
             s.x = self.page.slide.x.shifted(by.0);
             s.y = self.page.slide.y.shifted(by.1);

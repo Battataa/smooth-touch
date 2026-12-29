@@ -713,7 +713,8 @@ impl App {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     gpu: shows(Island::Gpu),
-                    card: widget == Some(Island::Gpu) && self.st.gpu_tab == GpuTab::Card,
+                    // Also behind the other tab, so that it is there when that is turned to.
+                    card: widget == Some(Island::Gpu),
                     top: [Island::Memory, Island::Cpu, Island::Gpu].into_iter().any(shows),
                     net_apps: widget == Some(Island::Network),
                 };

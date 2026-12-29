@@ -189,6 +189,8 @@ pub struct Out {
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
+    /// What lies under the chosen tab; it glides too.
+    pub under: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
@@ -331,11 +333,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.glow = None;
         s.value = v;
     }
+    /// The same, where what lies under the chosen one glides to the next.
+    pub fn tabs(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        let on = items.iter().position(|i| i.1);
+        self.cells(r, items, self.flat);
+        self.out.under = on.map(|i| (r.inset(3.0, 3.0).columns(items.len(), 3.0)[i], 9.5));
+    }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        self.cells(r, items, true);
+    }
+    fn cells(&mut self, r: Rect, items: &[(String, bool, Act)], under: bool) {
         self.p.fill(r, 12.0, self.c.well);
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
-            if *on {
+            if *on && under {
                 self.p.fill(cell, 9.5, self.c.raised);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
