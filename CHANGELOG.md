@@ -11,10 +11,12 @@ those who use Smooth: what they will notice, in plain words.
 - Tray icons that were missing until Smooth was started again are asked for once more, and pinned ones are known again after a restart.
 - The bar no longer leaves and comes back when a screenshot tool covers the screen, and it hides where Lossless Scaling fills the screen.
 - A maximised Windows Terminal leaves no gap at the edge, and the login code is taken instead of an order number next to it.
+- The buttons of the music are spaced evenly, in the pill and in the home panel.
+- The dots under the icons stay in place while a bar at the top magnifies, and the light of a click stays inside the highlight.
 
 ### New from Smooth 0.7.0
 
-- The bar can stand upright at the left or the right edge: Settings → Bar → Place on the screen.
+- The bar can stand upright at the left or the right edge: Settings → Bar → Place on the screen. Our stats pill, the magnified icons and the panels go along with it.
 - 40 languages. Arabic and Persian are laid out from right to left.
 - USB sticks and external disks can be opened and ejected in the quick settings.
 - AI limits show the session and the week together, and several accounts of Claude Code. The pill can tell about Copilot and OpenCode, too.
