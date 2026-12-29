@@ -476,7 +476,7 @@ impl Page {
             s.remove(glass);
         }
         let strip = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
-        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx) } else { vec![] };
+        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx, None) } else { vec![] };
         for (i, part) in parts.iter().enumerate() {
             if self.still.len() == i {
                 self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
@@ -484,7 +484,7 @@ impl Page {
             let s = &mut self.still[i];
             let mut place = strip;
             let spot = match part {
-                Still::Row => Some(None),
+                Still::Row | Still::Marker => Some(None),
                 Still::Button(n) => buttons.get(*n).map(Some),
                 Still::Field => None,
             };
@@ -499,7 +499,7 @@ impl Page {
                 place = rect((x + more * along) / k, strip.y, w, strip.h);
                 if s.moor.replace((x, whole, along)) != Some((x, whole, along)) {
                     s.tie(glass)?;
-                    if b.is_none() {
+                    if *part == Still::Row {
                         // The island itself has nothing behind its buttons.
                         glass.show_from(&s.chrome.visual, views::bar::H * k * 1.5, views::bar::H * k * 4.0)?;
                     }
@@ -1188,6 +1188,10 @@ impl Surface {
                 let (ax, ay) = self.glass.anchor();
                 for v in next.layers().into_iter().take(if stays { 2 } else { usize::MAX }) {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
+                    if stays && self.row.is_some() {
+                        // One panel in the place of another: only what is in it changes.
+                        continue;
+                    }
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
                     zoom(v, Some(0.95), 1.0, into * 3)?;

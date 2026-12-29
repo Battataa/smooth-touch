@@ -256,6 +256,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "calendar" => {
+            st.month = true;
+            What::Calendar
+        }
+        "quick-sound" => What::Quick(Quick::Sound),
         "gpu-card" => {
             st.gpu_tab = GpuTab::Card;
             What::Widget(Island::Gpu)
@@ -653,7 +658,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 let whole = views::bar::size(st, sh, ctx, Island::Status).0;
                 let at = rect(r.x + ((r.w - whole) / 2.0).round(), strip.y, whole, strip.h);
                 p.inner(at, |p| views::bar::capsule(&mut Ui::new(p, st, ctx)));
-                for (i, b) in views::bar::buttons(st, sh, ctx).iter().enumerate() {
+                let on = views::bar::buttons(st, sh, ctx, Some(x)).into_iter().find(|b| b.open);
+                if let Some(b) = on {
+                    p.stroke(rect(at.x + b.x, at.y + 4.0, b.w, at.h - 8.0), 16.0, 2.0, st.pal.accent);
+                }
+                for (i, b) in views::bar::buttons(st, sh, ctx, None).iter().enumerate() {
                     p.inner(rect(at.x + b.x, at.y, b.w, at.h), |p| views::bar::button(&mut Ui::new(p, st, ctx), x, i));
                 }
             }

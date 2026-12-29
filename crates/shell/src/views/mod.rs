@@ -63,6 +63,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Calendar => tr("Calendar").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -105,6 +106,7 @@ pub fn topics(w: &What) -> u32 {
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA | PERIPHERALS,
         What::Weather => WEATHER,
+        What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
@@ -188,6 +190,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
+        What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -238,6 +241,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Island(Island::Status) => {}
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
+        What::Calendar => home::draw_calendar(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -276,13 +280,15 @@ pub enum Still {
     Field,
     /// What the buttons of an island lie on while that is a panel.
     Row,
+    /// The frame around one of them.
+    Marker,
     /// One of the buttons of an island, also while that is a panel.
     Button(usize),
 }
 /// `row`: whether the panel has the buttons of its island.
 pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
     match w {
-        _ if row || *w == What::Island(Island::Status) => std::iter::once(Still::Row).chain((0..bar::buttons(st, sh, ctx).len()).map(Still::Button)).collect(),
+        _ if row || *w == What::Island(Island::Status) => [Still::Row, Still::Marker].into_iter().chain((0..bar::buttons(st, sh, ctx, None).len()).map(Still::Button)).collect(),
         What::Start => vec![Still::Field],
         _ => vec![],
     }
@@ -291,6 +297,7 @@ pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
     match s {
         Still::Field => start::field(ui),
         Still::Row => bar::capsule(ui),
+        Still::Marker => bar::marker(ui, w),
         Still::Button(i) => bar::button(ui, w, i),
     }
 }
@@ -305,6 +312,8 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
     }
 }
 /// Whether an island keeps its buttons in sight when it turns into a panel.
+/// How wide the panels with those buttons are.
+pub const PANEL: f32 = 400.0;
 pub fn keeps_row(i: Island) -> bool {
     i == Island::Status
 }
@@ -314,7 +323,8 @@ pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f3
         return size(st, sh, ctx, w);
     }
     let (s, row) = (size(st, sh, Ctx { h: ctx.h - bar::H, ..ctx }, w), bar::size(st, sh, ctx, i));
-    (s.0.max(row.0 + bar::LIFT * 2.0), s.1 + row.1 + bar::LIFT)
+    // All of them are as wide, so nothing moves aside when one takes the place of another.
+    (s.0.max(row.0 + bar::LIFT * 2.0).max(PANEL), s.1 + row.1 + bar::LIFT)
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.

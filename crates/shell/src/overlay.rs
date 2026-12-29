@@ -65,21 +65,16 @@ pub fn grows_from(st: &State, p: &Panel) -> Option<Island> {
 
 /// The side a panel comes from when it takes the place of another one in the same island: 1 is right.
 /// The start menu belongs to the apps, wherever they are. A page of the switches lies right of them.
-fn comes_from(old: &What, new: &What, owner: Island, places: &[(Island, Rect)]) -> f32 {
+fn comes_from(old: &What, new: &What, places: &[(Island, Rect)]) -> f32 {
     let x = |i: Island| places.iter().find(|p| p.0 == i).map(|p| p.1.cx());
     let start = match (x(Island::Pill), x(Island::Apps)) {
         (Some(pill), Some(apps)) if apps < pill => -1.0,
         _ => 1.0,
     };
     match (old, new) {
-        // The date is the last button of its island.
-        (_, What::Home) if owner == Island::Status => 1.0,
-        (What::Home, _) if owner == Island::Status => -1.0,
         (_, What::Start) => start,
         (What::Start, _) => -start,
-        // The weather lies left of the switches.
-        (What::Weather, _) => 1.0,
-        (_, What::Home | What::Weather | What::Quick(Quick::Main)) => -1.0,
+        (_, What::Home) => -1.0,
         _ => 1.0,
     }
 }
@@ -88,7 +83,7 @@ fn comes_from(old: &What, new: &What, owner: Island, places: &[(Island, Rect)]) 
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) | What::Weather => Some(Island::Status),
+        What::Quick(_) | What::Weather | What::Calendar => Some(Island::Status),
         // The apps that found no room stay next to those that did.
         What::Widget(i) if *i != Island::Apps => Some(*i),
         _ => None,
@@ -584,8 +579,10 @@ impl Overlay {
                         _ if (opens || closes) && views::keeps_row(*i) => Some((0.0, 0.0)),
                         _ if opens => Some((0.0, -edge)),
                         _ if closes => Some((0.0, edge)),
+                        // The buttons stay, and so does the panel. Only what is in it fades over.
+                        _ if views::keeps_row(*i) => None,
                         // Another panel in the same island, such as the brief after the start menu.
-                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, *i, &places), 0.0)),
+                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, &places), 0.0)),
                         _ => None,
                     };
                     let turn = from.filter(|_| !unseen).and_then(|from| Turn::new(motion, from));
@@ -1476,15 +1473,9 @@ mod tests {
     fn panels_of_one_island_come_from_their_side() {
         let (pill, apps) = ((Island::Pill, rect(100.0, 0.0, 50.0, 46.0)), (Island::Apps, rect(300.0, 0.0, 50.0, 46.0)));
         for (places, start) in [(vec![pill, apps], 1.0), (vec![(Island::Pill, apps.1), (Island::Apps, pill.1)], -1.0), (vec![pill], 1.0)] {
-            assert_eq!(comes_from(&What::Home, &What::Start, Island::Pill, &places), start);
-            assert_eq!(comes_from(&What::Start, &What::Home, Island::Pill, &places), -start);
+            assert_eq!(comes_from(&What::Home, &What::Start, &places), start);
+            assert_eq!(comes_from(&What::Start, &What::Home, &places), -start);
         }
-        let (main, sound) = (What::Quick(Quick::Main), What::Quick(Quick::Sound));
-        let side = |a, b| comes_from(a, b, Island::Status, &[]);
-        assert_eq!((side(&main, &sound), side(&sound, &main)), (1.0, -1.0));
-        // The buttons lie in this order, and so do their panels.
-        assert_eq!((side(&What::Weather, &main), side(&main, &What::Home), side(&What::Weather, &What::Home)), (1.0, 1.0, 1.0));
-        assert_eq!((side(&What::Home, &main), side(&main, &What::Weather), side(&What::Home, &What::Weather)), (-1.0, -1.0, -1.0));
     }
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
@@ -1514,7 +1505,7 @@ mod tests {
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &open(what.clone())), (!floating).then_some(Island::Pill));
             }
-            for what in [What::Quick(Quick::Main), What::Weather] {
+            for what in [What::Quick(Quick::Main), What::Weather, What::Calendar] {
                 assert_eq!(grows_from(&st, &open(what.clone())), (!floating).then_some(Island::Status));
             }
             assert_eq!(grows_from(&st, &open(What::Widget(Island::Github))), (!floating).then_some(Island::Github));

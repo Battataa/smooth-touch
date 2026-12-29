@@ -63,7 +63,12 @@ impl App {
                 // The brief opens where it was clicked, and moves there if it is open in the other place.
                 let own = at.slot == Slot::Bar(Island::Status) && w == What::Home && self.st.cfg.home.in_place && !self.st.cfg.bar.floating_panels;
                 let island = own.then_some(Island::Status);
-                if self.is_open(&w, at.monitor) && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
+                // Each button of that island closes its own panel only, and leads from one to the next.
+                let open = match &self.shown.panel {
+                    Some(p) if at.slot == Slot::Bar(Island::Status) => p.monitor == at.monitor && crate::views::bar::button_of(&self.st, &p.what) == crate::views::bar::button_of(&self.st, &w),
+                    _ => self.is_open(&w, at.monitor),
+                };
+                if open && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
                     if w == What::Widget(Island::Steam) && self.st.download.is_some() {
                         return self.act(Act::Downloads, at);
                     }

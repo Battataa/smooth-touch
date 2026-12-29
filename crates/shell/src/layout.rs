@@ -137,14 +137,14 @@ mod tests {
                 st.cfg.bar.edge = edge;
                 st.cfg.bar.order = if before { vec![Island::Status, Island::Pill, Island::Apps] } else { vec![Island::Apps, Island::Pill, Island::Status] };
                 let was = status(islands(&st, &sh, &mut ctx, None));
-                for what in [What::Home, What::Weather, What::Quick(Quick::Main)] {
+                for what in [What::Home, What::Calendar, What::Weather, What::Quick(Quick::Main), What::Quick(Quick::Sound)] {
                     let size = crate::views::grown(&st, &sh, ctx, Island::Status, &what);
                     let r = status(islands(&st, &sh, &mut ctx, Some((Island::Status, size))));
                     let row = strip(r, edge);
                     let up = if edge == Edge::Bottom { -bar::LIFT } else { bar::LIFT };
                     assert_eq!((r.y + row.y, row.w, row.h), (was.y + up, r.w, was.h), "{what:?} {edge:?} {before}");
                     // Together in the middle, as far from both ends.
-                    let all = bar::buttons(&st, &sh, ctx);
+                    let all = bar::buttons(&st, &sh, ctx, None);
                     let x = |i: usize| all[i].x + (r.w - was.w) / 2.0;
                     let last = all.len() - 1;
                     assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0 && x(0) >= bar::LIFT);

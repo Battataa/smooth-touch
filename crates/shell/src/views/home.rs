@@ -51,7 +51,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         y += 36.0 + 10.0 + LIST + 10.0;
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        y += calendar_height(st);
     }
     (W, y.min(ctx.h - 24.0))
 }
@@ -124,7 +124,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if h.calendar {
-        calendar(ui, a);
+        calendar(ui, a, 0.0);
     }
 }
 
@@ -381,11 +381,25 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+fn calendar_height(st: &State) -> f32 {
+    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0
+}
+/// The calendar as a panel of its own.
+pub fn calendar_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (super::PANEL, (PAD + calendar_height(st)).min(ctx.h - 24.0))
+}
+pub fn draw_calendar(ui: &mut Ui) {
+    let a = ui.p.area().inset(PAD, PAD);
+    ui.icon_button(rect(a.right() - 30.0, a.y, 30.0, 34.0).center(28.0, 28.0), g::CLOSE, tr("Close"), Act::Close);
+    calendar(ui, a, 30.0);
+}
+/// `room`: what the end of the first row is needed for.
+fn calendar(ui: &mut Ui, mut a: Rect, room: f32) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     let mut head = a.cut_top(34.0);
+    head.cut_right(room);
     let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));

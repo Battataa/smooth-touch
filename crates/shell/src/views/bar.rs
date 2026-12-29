@@ -86,6 +86,8 @@ struct Flow<'u, 'a, 'p> {
 pub struct Part {
     pub x: f32,
     pub w: f32,
+    /// Whether its panel is open.
+    pub open: bool,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
@@ -146,8 +148,8 @@ pub fn draw(ui: &mut Ui, i: Island) {
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, open: None, parts: vec![], only: None }, st, ctx, i);
 }
 /// The buttons of the island with the time, which stay while one of their panels is open.
-pub fn buttons(st: &State, sh: &Shared, ctx: Ctx) -> Vec<Part> {
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, open: None, parts: vec![], only: None };
+pub fn buttons(st: &State, sh: &Shared, ctx: Ctx, open: Option<&What>) -> Vec<Part> {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, open, parts: vec![], only: None };
     island(&mut f, st, ctx, Island::Status);
     f.parts
 }
@@ -158,10 +160,26 @@ pub fn capsule(ui: &mut Ui) {
     let a = ui.p.area();
     ui.p.fill(a, a.h / 2.0, ui.c.card);
 }
+/// The button of that island a panel belongs to, by what it opens.
+pub fn button_of(st: &State, w: &What) -> What {
+    match w {
+        What::Quick(Quick::Power) if st.battery.is_some() => w.clone(),
+        What::Quick(Quick::Sound) => w.clone(),
+        What::Quick(_) => What::Quick(Quick::Main),
+        // The brief opens from the same place, where it is set to.
+        What::Home => What::Calendar,
+        _ => w.clone(),
+    }
+}
+/// The frame around the button whose panel is open. It glides from one to the next.
+pub fn marker(ui: &mut Ui, open: &What) {
+    let on = buttons(ui.st, ui.p.shared(), ui.ctx, Some(open)).into_iter().find(|b| b.open);
+    ui.out.ring = on.map(|b| (rect(b.x, EDGE, b.w, H - EDGE * 2.0), 16.0));
+}
 /// Only one of them, in an area of its own.
 pub fn button(ui: &mut Ui, open: &What, i: usize) {
     let (st, ctx, c, sh) = (ui.st, ui.ctx, ui.c, ui.p.shared());
-    let Some(part) = buttons(st, sh, ctx).get(i).copied() else { return };
+    let Some(part) = buttons(st, sh, ctx, None).get(i).copied() else { return };
     island(&mut Flow { ui: Some(ui), sh, c, x: -part.x, h: H, open: Some(open), parts: vec![], only: Some(i) }, st, ctx, Island::Status);
 }
 
@@ -430,18 +448,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                 let from = f.x;
                 let hidden = if f.only.is_some_and(|i| i != f.parts.len()) { f.ui.take() } else { None };
-                if matches!((&act, f.open), (Act::Toggle(w), Some(o)) if w.same(o)) {
-                    // Its light goes under what is drawn, so find out how wide that is.
-                    let ui = f.ui.take();
-                    draw(f);
-                    let w = f.x - from + 18.0;
-                    (f.ui, f.x) = (ui, from);
-                    f.add(0.0, |ui, _| {
-                        let r = rect(from, EDGE, w, H - EDGE * 2.0);
-                        ui.p.fill(r, 16.0, c.glow);
-                        ui.p.stroke(r, 16.0, 2.0, c.accent);
-                    });
-                }
+                let open = matches!((&act, f.open), (Act::Toggle(w), Some(o)) if button_of(st, w) == button_of(st, o));
                 // The clickable area goes under what is drawn, so reserve it first.
                 f.gap(9.0);
                 draw(f);
@@ -453,7 +460,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
                 f.ui = f.ui.take().or(hidden);
-                f.parts.push(Part { x: from, w: r.w });
+                f.parts.push(Part { x: from, w: r.w, open });
             };
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
@@ -462,7 +469,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+            let now = if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() };
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
@@ -473,18 +480,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(7.0);
                 }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
+            });
+            chunk(f, tr("Sound"), percent(st.sound.volume), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
-                    f.gap(8.0);
+            });
+            if let Some(b) = &st.battery {
+                chunk(f, tr("Power"), percent(b.percent as f32), Act::Toggle(What::Quick(Quick::Power)), &mut |f| {
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-            });
+                });
+            }
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock_now();
             let like = if st.cfg.general.clock_seconds { smooth_core::date::clock_secs(20 * 3600 + 8 * 60 + 8, st.h24()) } else { st.clock(20 * 60) };
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+            let panel = if st.cfg.home.in_place { What::Calendar } else { What::Home };
+            chunk(f, tr("Calendar"), now, Act::Toggle(panel), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock_now(), &like, 13.5, 600, c.text);

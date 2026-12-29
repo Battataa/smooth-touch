@@ -89,6 +89,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// The month, and what is planned on a day of it.
+    Calendar,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
