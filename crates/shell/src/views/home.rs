@@ -305,7 +305,7 @@ fn media(ui: &mut Ui, r: Rect) {
         if st.rtl {
             ends.reverse();
         }
-        let mut row = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let mut row = rect(a.x, a.y + 1.0, a.w, 14.0);
         ui.text(&ends[0], row.cut_left(w), 11.5, 400, c.dim);
         ui.right(&ends[1], row.cut_right(w), 11.5, 400, c.dim);
         let line = row;
@@ -322,8 +322,10 @@ fn media(ui: &mut Ui, r: Rect) {
         }
     }
     use smooth_platform::media::Cmd;
-    transport_keys(ui, keys.cut_left(128.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
-    keys.cut_left(18.0);
+    // The first of them begins where the words above it do, and all keep off the line.
+    keys = rect(keys.x - KEY_AIR, keys.y + 2.0, keys.w + KEY_AIR, keys.h);
+    transport_keys(ui, keys.cut_left(120.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    keys.cut_left(16.0);
     loudness(ui, keys, &t.app);
 }
 
@@ -344,7 +346,8 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
         Act::MuteApp(s.exe.clone(), !s.muted),
     );
     icon.role = Role::Toggle(s.muted);
-    let line = rect(r.x + 4.0, r.y, r.w - 10.0, r.h);
+    // Its knob ends where the time above it does.
+    let line = rect(r.x + 8.0, r.y, r.w - 13.0, r.h);
     let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
@@ -354,6 +357,8 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     spot.tip = Some(format!("{name}{}{}", smooth_core::i18n::comma(), super::bar::percent(v)));
 }
 
+/// What is free beside the sign of a key.
+const KEY_AIR: f32 = 9.0;
 pub(super) fn transport_keys(
     ui: &mut Ui,
     keys: Rect,
@@ -363,14 +368,15 @@ pub(super) fn transport_keys(
     next: Option<smooth_platform::media::Cmd>,
 ) {
     let c = ui.c;
-    let m = keys.center(128.0, 32.0);
+    let m = keys.center(keys.w.min(128.0), 32.0);
     // They point along the song, so they stay in their order.
-    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| ui.fixed(rect(m.x + x, m.y, 32.0, 32.0), m));
+    let step = (m.w - 32.0) / 2.0;
+    let [p, k, n] = [0.0, step, step * 2.0].map(|x| ui.fixed(rect(m.x + x, m.y, 32.0, 32.0), m));
     if let Some(cmd) = prev {
         ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
     }
     if let Some(cmd) = toggle {
-        ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
+        ui.p.circle(k.cx(), k.cy(), if step < 48.0 { 14.0 } else { 16.0 }, c.text);
         let ink = match c.edge {
             Some(_) => c.solid,
             None if c.dark => smooth_core::color::rgb(0x111114),

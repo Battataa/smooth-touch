@@ -1249,7 +1249,12 @@ impl Page {
             Some(b) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
             _ => (self.root.clone(), self.chrome.visual.cast()?, x, y),
         };
-        let v = play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?;
+        // What grows under the pointer is larger than its place, and lies further into the screen.
+        let grown = self.hover.as_ref().filter(|_| matches!(p, Place::Chrome(_)) && cx.st.cfg.bar.magnify && !cx.motion.reduced);
+        let v = match grown.filter(|_| self.spot(p).is_some_and(|s| s.hug.is_some())) {
+            Some(f) => f.bloom(cx.gfx, (x * k, y * k), r.w.hypot(r.h) * 2.0 * k, light, time)?,
+            None => play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?,
+        };
         host.Children()?.InsertAbove(&v, &above)?;
         self.gone.push((host, v.cast()?, Instant::now() + time));
         Ok(())
@@ -1590,12 +1595,31 @@ impl Page {
 pub struct Turn {
     pub from: (f32, f32),
     pub path: Path,
+    /// The two lie next to each other, and what was there goes all the way out. Otherwise the next one comes over it.
+    beside: bool,
 }
 impl Turn {
     pub fn new(m: Motion, from: (f32, f32)) -> Option<Turn> {
-        let path = if from.0 != 0.0 { m.switch() } else { m.slide().into() };
-        (path != Path::Jump).then_some(Turn { from, path })
+        if from.0 != 0.0 {
+            return Turn::beside(m, from);
+        }
+        let path = m.slide().into();
+        (path != Path::Jump).then_some(Turn { from, path, beside: false })
     }
+    /// From one panel to the one next to it, which is above or below it on an upright bar.
+    pub fn beside(m: Motion, from: (f32, f32)) -> Option<Turn> {
+        let path = m.switch();
+        (path != Path::Jump).then_some(Turn { from, path, beside: true })
+    }
+}
+/// Where a page `next` long has to begin, so that it touches none of those that are there: `(where it is, how long)`.
+/// It comes from the side `d`, and `a` is the part of each page that lies before the point they all hang on.
+fn clear_of(d: f32, a: f32, there: impl Iterator<Item = (f32, f32)>, next: f32) -> f32 {
+    if d == 0.0 {
+        return 0.0;
+    }
+    let (ahead, behind) = if d > 0.0 { (1.0 - a, a) } else { (a, 1.0 - a) };
+    d * (there.map(|(at, len)| at * d + len * ahead).fold(f32::MIN, f32::max) + next * behind)
 }
 
 struct Old {
@@ -1709,7 +1733,7 @@ impl Surface {
         let turn = turn.or_else(|| Turn::new(cx.motion, (aside, 0.0)).filter(|_| !other && aside != 0.0));
         // The glass goes along with what is in it.
         let springs = match turn {
-            Some(t) if t.from.0 != 0.0 && change == views::Change::Page => t.path.into(),
+            Some(t) if t.beside && change == views::Change::Page => t.path.into(),
             _ => springs.into(),
         };
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
@@ -1802,12 +1826,14 @@ impl Surface {
                 let at = o.page.slide.at(now);
                 (at.0 - here.0, at.1 - here.1)
             }
-            // The middles of pages lie above each other across, and their edges do the other way.
-            None => {
-                let end = self.old.iter().map(|o| &o.page).chain([&self.page]).map(|p| p.slide.at(now).0 * dx + p.size.w / 2.0).fold(f32::MIN, f32::max);
-                let across = if dx == 0.0 { 0.0 } else { dx * (end + next.size.w / 2.0) - here.0 };
-                (across, dy * self.page.size.h.min(next.size.h))
+            None if t.beside => {
+                let there = || self.old.iter().map(|o| &o.page).chain([&self.page]).map(|p| (p.slide.at(now), p.size));
+                let (ax, ay) = self.glass.anchor();
+                let x = clear_of(dx, ax, there().map(|(at, s)| (at.0, s.w)), next.size.w);
+                let y = clear_of(dy, ay, there().map(|(at, s)| (at.1, s.h)), next.size.h);
+                (if dx == 0.0 { 0.0 } else { x - here.0 }, if dy == 0.0 { 0.0 } else { y - here.1 })
             }
+            None => (0.0, dy * self.page.size.h.min(next.size.h)),
         };
         let other = before.0 != self.what;
         let still = next.still.iter_mut().filter(|s| !stays || other && s.part == Some(Still::Head)).map(|s| &mut s.slide);
@@ -1898,6 +1924,24 @@ mod tests {
         let spots = [spot(rect(0.0, 0.0, 200.0, 40.0), Role::Button), spot(rect(0.0, 0.0, 200.0, 40.0), Role::Text), spot(rect(0.0, 50.0, 200.0, 40.0), Role::Text)];
         assert_eq!(hit_in(&spots, 10.0, 10.0), Some(0));
         assert_eq!(hit_in(&spots, 10.0, 60.0), None);
+    }
+
+    #[test]
+    fn what_was_there_goes_all_the_way_out() {
+        // From a high panel to a low one and back, whichever point of them stays: nothing of the old one is left.
+        for a in [0.0, 0.5, 1.0] {
+            for (old, next) in [(470.0, 390.0), (390.0, 470.0), (300.0, 300.0)] {
+                for d in [1.0, -1.0] {
+                    let by = clear_of(d, a, [(0.0, old)].into_iter(), next);
+                    // Once the next one is in its place, the old one has gone just as far the other way.
+                    let (top, end) = (-old * a - by, old * (1.0 - a) - by);
+                    let gap = if d > 0.0 { -next * a - end } else { top - next * (1.0 - a) };
+                    assert!(gap.abs() < 0.01, "{a} {old} {next} {d}: {gap}");
+                }
+            }
+        }
+        // One that is still on its way out counts as well.
+        assert_eq!(clear_of(1.0, 0.5, [(0.0, 100.0), (80.0, 100.0)].into_iter(), 60.0), 160.0);
     }
 
     #[test]

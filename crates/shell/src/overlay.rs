@@ -1088,7 +1088,7 @@ impl Overlay {
                     let side = along - s.owner;
                     // Not from app to app: the live pictures do not slide along, and whole panels would pass behind them.
                     let beside = side.abs() > 1.0 && !previews(&s.what, &p.what) && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
-                    let turn = spring.filter(|_| beside).and_then(|_| Turn::new(motion, edge.turn((side.signum(), 0.0))));
+                    let turn = spring.filter(|_| beside).and_then(|_| Turn::beside(motion, edge.turn((side.signum(), 0.0))));
                     s.owner = along;
                     note(s.update(&cx, &p.what, r, dirty, spring, turn));
                 }

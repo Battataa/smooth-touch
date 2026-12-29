@@ -224,16 +224,20 @@ pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: 
     spot.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
     let (x, y) = (at.0 - r.x, at.1 - r.y);
     // As far as the furthest corner.
-    let reach = x.max(r.w - x).hypot(y.max(r.h - y)) * 1.35;
+    spread(gfx, &spot, (x, y), x.max(r.w - x).hypot(y.max(r.h - y)) * 1.35, col, time)?;
+    Ok(spot)
+}
+/// The light itself, which gets `reach` large around a point of `on`.
+pub(crate) fn spread(gfx: &Gfx, on: &ContainerVisual, (x, y): (f32, f32), reach: f32, col: Color, time: Duration) -> Result<()> {
+    let c = &gfx.compositor;
     let v = c.CreateSpriteVisual()?;
     v.SetSize(Vector2 { X: reach * 2.0, Y: reach * 2.0 })?;
     v.SetOffset(Vector3 { X: x - reach, Y: y - reach, Z: 0.0 })?;
     v.SetCenterPoint(Vector3 { X: reach, Y: reach, Z: 0.0 })?;
     v.SetBrush(&light(c, col)?)?;
-    spot.Children()?.InsertAtTop(&v)?;
+    on.Children()?.InsertAtTop(&v)?;
     crate::glass::zoom(&v, Some(0.12), 1.0, time)?;
-    shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)?;
-    Ok(spot)
+    shine(&v, &[(0.0, 0.7), (0.15, 1.0), (0.4, 0.75), (1.0, 0.0)], time)
 }
 /// Brightness over time.
 fn shine(v: &SpriteVisual, keys: &[(f32, f32)], time: Duration) -> Result<()> {

@@ -182,6 +182,17 @@ impl Frame {
         };
         Ok((o, [(n[0], a.x), (n[1], a.y), (n[2], a.w), (n[3], a.h)]))
     }
+    /// Light that spreads from a point inside the highlight, `reach` far, and keeps to its outline however that changes.
+    pub fn bloom(&self, gfx: &Gfx, at: (f32, f32), reach: f32, col: Color, time: Duration) -> Result<ContainerVisual> {
+        let c = &gfx.compositor;
+        let (off, size) = (self.visual.Offset()?, self.visual.Size()?);
+        let v = c.CreateContainerVisual()?;
+        v.SetOffset(off)?;
+        v.SetSize(size)?;
+        v.SetClip(&c.CreateGeometricClipWithGeometry(&self.geo)?)?;
+        crate::play::spread(gfx, &v, (at.0 - off.X, at.1 - off.Y), reach, col, time)?;
+        Ok(v)
+    }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
         let i = self.line / 2.0 + by;
