@@ -1,4 +1,4 @@
-# Smooth Light 0.6.1-light.6 (beta)
+# Smooth Light 0.6.1-light.7 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -18,32 +18,35 @@ at much less cost.
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
-## New in 0.6.1-light.6
-
-**Read this first**
-
-- **This version changes your settings, once.** Look, layout and most other choices are set to the new standard of this edition the first
-  time it starts. Later versions leave your settings alone. Kept: your pins, icons and hidden apps, what is set for single screens, your
-  weather town, accounts, calendars, order of games, language, shortcuts, lyrics on or off, and whether you use Liquid Glass or Blur.
-- **To get your old settings back**: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose `config-before-light-6.toml` in
-  `%LOCALAPPDATA%\Smooth`.
-
-**New**
-
-- New standard settings: a dark look with a blue accent and calm animations, slightly smaller; computer stats in one pill; Start above
-  its logo; Steam and the graphics card on the bar; notifications at the top of the screen; a clock with seconds. The bar makes
-  room for windows that cover it. Liquid Glass is clearer and deeper. A first start still begins with Blur.
+## New in 0.6.1-light.7
 
 **Better**
 
-- The size slider works live: the bar, the panels and the settings grow and shrink while you drag it.
-- The buttons that come to the song under the pointer, and the colour picker, move with every frame of the monitor.
-- Games in the Steam panel glide aside while you move one, and it stays under the pointer the way you took it.
+- Moving games in the Steam panel is calmer. The others stay where they are, a line shows the gap your game will go into, and they make
+  room once, when you let go.
+- The game you hold is a little smaller, so that it does not hide the line. It stays under the pointer, and glides to its place however
+  fast you moved it.
+- **From the original Smooth**, with everything by fursonek and contributors up to 29 December 2026:
+  - Win+E and folders open with the file manager you use, if it has registered itself for folders.
+  - A right click on another app goes straight to its menu, without a click to close the first one.
+  - The glow at the edge of the screen that calls a hidden bar can be switched off.
 
 **Fixed**
 
-- The accent colour you choose is shown as it is. On dark glass, blues and dark colours became pale.
-- The Steam pill stays away on a computer without Steam.
+- Windows' question whether a program may make changes comes to the front, instead of waiting behind other windows.
+- Smooth starts with Windows again after its file was moved.
+- White tray icons turn dark on light glass, so that they can be seen.
+- An app has its own icon again when the picture you chose for it is gone.
+- The sound after changing the volume plays at the new volume, and not at all while the sound is off.
+- Events in calendars that write the time with a small "z" are at the right hour.
+- With Blur, the glass of the bar no longer flashes when something opens above it.
+
+**Your settings**
+
+- **Your settings stay as they are.** Only light.6 put its own look in place of them, once. If you skipped it, nothing of yours is
+  changed.
+- If light.6 did change yours, you can still go back: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose
+  `config-before-light-6.toml` in `%LOCALAPPDATA%\Smooth`.
 
 ## Getting this version
 
@@ -57,6 +60,16 @@ installed without that click. To switch it off: *Settings* → *About* → *Look
 ![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
 
 *Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
+
+## New in 0.6.1-light.6
+
+- **New standard settings**: a dark look with a blue accent and calm animations, slightly smaller; computer stats in one pill; Start above
+  its logo; Steam and the graphics card on the bar; notifications at the top of the screen; a clock with seconds. The bar makes
+  room for windows that cover it. Liquid Glass is clearer and deeper. A first start still begins with Blur.
+- The size slider works live: the bar, the panels and the settings grow and shrink while you drag it.
+- The buttons that come to the song under the pointer, and the colour picker, move with every frame of the monitor.
+- Fixed: the accent colour you choose is shown as it is, where blues and dark colours became pale on dark glass; the Steam pill stays away
+  on a computer without Steam.
 
 ## New in 0.6.1-light.5
 
@@ -86,7 +99,7 @@ installed without that click. To switch it off: *Settings* → *About* → *Look
 
 ## New in 0.6.0-light.3
 
-- **How busy the graphics card is**, on the bar and with the programs that use it most. Off at first: *Islands* → *GPU*.
+- **How busy the graphics card is**, on the bar and with the programs that use it most.
 - **Settings in four groups**, with pages of their own for music, Steam, devices and the AI.
 - **New animations**, by Darkmuzishn0001.
 - **Chat with T3 Code** in the panel of the AI limits, by adame.
@@ -177,8 +190,8 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
    `config.toml` from there if you may go back.
 2. Run `smooth.exe --try` to see it beside your normal taskbar, or `smooth.exe` for the real thing.
    `--quit` ends it, and `--restore` brings the Windows taskbar back.
-3. Live glass, notifications at the top, Steam and the graphics card are **off at first**. In the settings: *Appearance* → *Material*,
-   *Notifications* → *Notification island*, *Steam and network* → *Steam downloads*, and *Islands* → *GPU*.
+3. Live glass is **off at first**. In the settings: *Appearance* → *Material*. Notifications at the top, Steam and the graphics card are
+   on from the start for new users.
 
 **Windows will probably warn you**, because the file is not signed. Compare it with `SHA256SUMS.txt`, or build it from the source.
 

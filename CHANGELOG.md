@@ -3,13 +3,35 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## Next
+## 0.6.1-light.7
 
 ### Better
 
-- Moving games in the Steam panel is calmer: the others stay where they are, a line shows where the game will go, and they make room
-  once when you let go. None flies across the panel to another row.
-- What you hold is a little smaller, so that you see the gap it goes into, and it glides there however fast you moved it.
+- Moving games in the Steam panel is calmer. The others stay where they are, a line shows the gap your game will go into, and they make
+  room once, when you let go.
+- The game you hold is a little smaller, so that it does not hide the line. It stays under the pointer, and glides to its place however
+  fast you moved it.
+- **From the original Smooth**, with everything by fursonek and contributors up to 29 December 2026:
+  - Win+E and folders open with the file manager you use, if it has registered itself for folders.
+  - A right click on another app goes straight to its menu, without a click to close the first one.
+  - The glow at the edge of the screen that calls a hidden bar can be switched off.
+
+### Fixed
+
+- Windows' question whether a program may make changes comes to the front, instead of waiting behind other windows.
+- Smooth starts with Windows again after its file was moved.
+- White tray icons turn dark on light glass, so that they can be seen.
+- An app has its own icon again when the picture you chose for it is gone.
+- The sound after changing the volume plays at the new volume, and not at all while the sound is off.
+- Events in calendars that write the time with a small "z" are at the right hour.
+- With Blur, the glass of the bar no longer flashes when something opens above it.
+
+### Your settings
+
+- **Your settings stay as they are.** Only light.6 put its own look in place of them, once. If you skipped it, nothing of yours is
+  changed.
+- If light.6 did change yours, you can still go back: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose
+  `config-before-light-6.toml` in `%LOCALAPPDATA%\Smooth`.
 
 ## 0.6.1-light.6
 
