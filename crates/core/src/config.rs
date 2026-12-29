@@ -314,7 +314,7 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
-    /// These settings began with, or were given, the look of light.6. See `Config::renew`.
+    /// Tells light.6, for those who go back to it, not to put its own look in place of these settings.
     pub renewed: bool,
 }
 
@@ -1156,59 +1156,6 @@ impl Config {
         }
         Some(Config::parse(&t.to_string()))
     }
-    /// The new defaults in place of what was set, but for what is about this person or this computer.
-    fn renewed(self) -> Config {
-        let (g, l, b, a, new) = (self.general, self.look, self.bar, self.ai, Config::default());
-        let mut c = Config {
-            general: General { size: new.general.size, renewed: true, ..g },
-            // How the glass is made is a matter of what the computer can do.
-            look: Look { glass: l.glass, logo: l.logo, font: l.font, ..new.look },
-            bar: Bar {
-                all_screens: b.all_screens,
-                screens: b.screens,
-                apps_on: b.apps_on,
-                main_only: b.main_only,
-                pins: b.pins,
-                hidden_apps: b.hidden_apps,
-                always_show: b.always_show,
-                icons: b.icons,
-                start_pins: b.start_pins,
-                tray_pins: b.tray_pins,
-                ..new.bar
-            },
-            // Lyrics tell a server what is played, so nobody gets them unasked.
-            home: Home { lyrics: self.home.lyrics, ..new.home },
-            weather: self.weather,
-            search: SearchCfg { engine: self.search.engine, ..new.search },
-            alerts: Alerts { do_not_disturb: self.alerts.do_not_disturb, muted: self.alerts.muted, ..new.alerts },
-            games: Games { exes: self.games.exes, ..new.games },
-            steam: SteamCfg { order: self.steam.order, hidden: self.steam.hidden, ..new.steam },
-            feeds: self.feeds,
-            ai: Ai { t3: a.t3, claude: a.claude, codex: a.codex, antigravity: a.antigravity, sources: a.sources, accounts: a.accounts, ..new.ai },
-            widgets: self.widgets,
-            ..new
-        };
-        if l.material == Material::Glass {
-            c.look.enable_liquid();
-        } else {
-            c.look.material = l.material;
-        }
-        c.repair();
-        c
-    }
-    /// light.6 gives everybody its look, once. What there was stays beside it as a file, which can be loaded in the settings.
-    pub fn renew(path: &Path) {
-        let copy = path.with_file_name("config-before-light-6.toml");
-        let Some(text) = crate::store::read(path).filter(|_| !copy.exists()) else { return };
-        let Ok(t) = text.parse::<toml::Table>() else { return };
-        if t.get("general").is_some_and(|g| g.get("renewed").is_some()) {
-            return;
-        }
-        // Without a copy nothing is changed.
-        if std::fs::copy(path, &copy).is_ok() {
-            let _ = Config::parse(&text).renewed().save(path);
-        }
-    }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
         if t.parse::<toml::Table>().is_err() {
@@ -1507,34 +1454,6 @@ mod tests {
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
-    }
-    #[test]
-    fn everybody_gets_the_new_look_once() {
-        let dir = std::env::temp_dir().join(format!("smooth-renew-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (p, copy) = (dir.join("config.toml"), dir.join("config-before-light-6.toml"));
-        Config::renew(&p);
-        assert!(!p.exists() && !copy.exists(), "who is new has nothing to keep");
-        let old = "[general]\nname = 'Ola'\nsize = 120\nwelcomed = true\nwin_key = false\n[look]\nmaterial = 'glass'\nglass_depth = 9.0\n[bar]\nedge = 'top'\npins = ['a']\n[weather.town]\nname = 'Rome'\nregion = ''\nlat = 1.0\nlon = 2.0\n[steam]\norder = ['620']\n[feeds]\nclipboard = false\n[ai.accounts]\nclaude = 'hidden'\n";
-        std::fs::write(&p, old).unwrap();
-        Config::renew(&p);
-        let (c, new) = (Config::load(&p), Config::default());
-        assert_eq!((c.general.size, c.look.glass_depth, c.bar.edge, &c.bar.order), (new.general.size, new.look.glass_depth, new.bar.edge, &new.bar.order));
-        assert_eq!((c.look.material, c.look.tint), (Material::Glass, 0.95));
-        assert!(!c.home.lyrics && c.general.name == "Ola" && c.general.welcomed && !c.general.win_key && !c.feeds.clipboard);
-        assert_eq!((c.bar.pins.clone().unwrap(), c.weather.town.clone().unwrap().name, c.steam.order.clone(), c.ai.accounts.len()), (vec!["a".to_string()], "Rome".into(), vec!["620".to_string()], 1));
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), old);
-        // What is changed from now on stays, and so does the old file put back by hand.
-        for text in ["[general]\nsize = 110\nrenewed = true\n", old] {
-            std::fs::write(&p, text).unwrap();
-            Config::renew(&p);
-            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
-        }
-        std::fs::remove_file(&copy).unwrap();
-        new.save(&p).unwrap();
-        Config::renew(&p);
-        assert!(!copy.exists() && Config::load(&p) == new, "nor is a new one touched");
-        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn a_broken_file_is_kept() {

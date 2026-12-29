@@ -410,7 +410,6 @@ pub fn new_frame(last: &mut (u64, Instant)) -> Option<Duration> {
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        Config::renew(&file(CONFIG));
         let config_at = written(&file(CONFIG));
         let cfg = Config::load(&file(CONFIG));
         let look = util::system_look();
