@@ -3,7 +3,7 @@ use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
 use smooth_core::store;
-use smooth_core::toast::{face, lines, link, session, source, words, Face};
+use smooth_core::toast::{asks, face, lines, link, session, source, words, Face};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
@@ -36,6 +36,8 @@ pub struct Note {
     pub source: Option<String>,
     /// The tray icon it came with, whose program wants to know about a click.
     pub tray: Option<crate::tray::Icon>,
+    /// It waits for an answer, which only the banner of Windows can take.
+    pub asks: bool,
 }
 impl Note {
     /// The program, and the website if there is one.
@@ -65,23 +67,23 @@ pub enum Cmd {
 
 /// How often to see whether something was written. Windows does tell when a folder changes, but not while the file stays
 /// open, and it does: a notification would be a minute late.
-const TURN: Duration = Duration::from_millis(500);
+pub(crate) const TURN: Duration = Duration::from_millis(500);
 /// How long the list may be out of reach before Windows is asked instead.
 const PATIENCE: Duration = Duration::from_millis(7500);
 const IDLE: Duration = Duration::from_secs(60);
 
 /// Windows counts tenths of a microsecond since 1601.
-const SECOND: i64 = 10_000_000;
-const EPOCH: i64 = 11_644_473_600;
+pub(crate) const SECOND: i64 = 10_000_000;
+pub(crate) const EPOCH: i64 = 11_644_473_600;
 
 /// The list that Windows itself keeps.
-fn database() -> Option<PathBuf> {
+pub(crate) fn database() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
 }
-type Stamp = (u64, SystemTime);
+pub(crate) type Stamp = (u64, SystemTime);
 /// Changes whenever a notification comes or goes, and costs next to nothing to ask for. The time in the
 /// folder lags behind, only an open file tells the real one.
-fn stamp() -> Option<(Stamp, Option<Stamp>)> {
+pub(crate) fn stamp() -> Option<(Stamp, Option<Stamp>)> {
     let of = |p: PathBuf| {
         let m = File::open(p).ok()?.metadata().ok()?;
         Some((m.len(), m.modified().ok()?))
@@ -127,6 +129,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
             face: face(&xml),
             words: words(&xml, &tag),
             source: source(&xml, &values),
+            asks: asks(&xml),
             tray: None,
         });
     }
@@ -157,6 +160,8 @@ fn ask(n: &UserNotification) -> Result<Note> {
         link: None,
         words: None,
         source: None,
+        // There is no telling, so Windows had better show it.
+        asks: true,
         tray: None,
     })
 }
@@ -182,7 +187,7 @@ fn still_gone(gone: &mut Gone, present: &[(u32, i64)]) {
 
 /// Windows tells when something is written to the folder of the list, so nobody has to go and see. If it does not, this
 /// is a clock.
-fn watch(tx: Sender<Cmd>) {
+pub(crate) fn watch(tx: Sender<Cmd>) {
     crate::util::thread("notifications-watch", move || unsafe {
         let what = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME;
         let mut h = database().and_then(|p| FindFirstChangeNotificationW(&HSTRING::from(p.parent()?.as_os_str()), false, what).ok());
@@ -424,7 +429,20 @@ mod tests {
         ] {
             db.rows(sql, 0).unwrap();
         }
-        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None, words: None, source: None, tray: None };
+        let known = Note {
+            id: 9,
+            app: "Some app".into(),
+            aumid: "Some.App".into(),
+            title: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            link: None,
+            words: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
         assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, words: Some("type=click&tag=abc".into()), ..known });

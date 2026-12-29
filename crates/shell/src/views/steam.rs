@@ -5,7 +5,6 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, TextStyle};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::Rate;
 use smooth_core::date::Date;
 use smooth_core::download::Progress;
 use smooth_core::i18n::{self, span, tr};
@@ -206,8 +205,7 @@ fn live(ui: &mut Ui, r: Rect, p: &Progress) {
     let now = if p.speed > 0.0 { speed(st, p.speed) } else { "–".into() };
     let q = foot.cut_left(ui.p.measure(&now, 12.0, 600).ceil() + 2.0);
     ui.text(&now, q, 12.0, 600, c.text);
-    let other = if st.cfg.bar.rate == Rate::Bits { Rate::Bytes } else { Rate::Bits };
-    ui.spot(q.inset(-6.0, 0.0), "Switch between MB/s and Mbps", 10.0, Act::Set(std::rc::Rc::new(move |c| c.bar.rate = other))).tip = Some("MB/s or Mbps".into());
+    ui.spot(q.inset(-6.0, 0.0), "Switch between MB/s and Mbps", 10.0, Act::Set(std::rc::Rc::new(move |c| c.bar.bits ^= true))).tip = Some("MB/s or Mbps".into());
     if let Some(s) = p.left() {
         ui.right(&tr("{} left").replace("{}", &span(s.max(1))), foot, 12.0, 400, c.dim);
     }
@@ -272,7 +270,7 @@ pub fn draw(ui: &mut Ui) {
     if let Some((id, x, y)) = &st.lifted {
         if let Some(g) = all.iter().find(|g| g.id == *id) {
             let r = rect(x - TILE.0 / 2.0, y - TILE.1 / 2.0, TILE.0, TILE.1);
-            ui.out.sprites.push(Sprite { key: id.clone(), r, draw: Drawn::Cover(picture(st, g), icon(st, g), g.name.clone()), magnify: false });
+            ui.out.sprites.push(Sprite { key: id.clone(), r, draw: Drawn::Cover(picture(st, g), icon(st, g), g.name.clone()), badge: None, magnify: false });
         }
     }
 }

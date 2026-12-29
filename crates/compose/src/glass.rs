@@ -65,6 +65,7 @@ pub struct Liquid {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
+    /// None at all, if nobody wants one.
     pub shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
     /// How far down it falls; less than nothing is up.
@@ -84,6 +85,8 @@ pub struct GlassOptions {
     pub scale: f32,
     pub shadow_strength: f32,
     pub shadow_radius: f32,
+    /// 1 for a shadow of round corners, 0 for one of square ones.
+    pub round: f32,
     pub blur: f32,
     pub liquid: Option<Liquid>,
     pub raw_wall: Option<Rc<Bitmap>>,
@@ -94,14 +97,14 @@ pub struct GlassOptions {
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, opts: GlassOptions) -> Result<GlassStyle> {
-        let GlassOptions { backdrop, scale, shadow_strength: strength, shadow_radius: radius, blur, liquid, raw_wall, dark, up } = opts;
+        let GlassOptions { backdrop, scale, shadow_strength: strength, shadow_radius: radius, round, blur, liquid, raw_wall, dark, up } = opts;
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
         let strength = strength.clamp(0.0, 1.0);
         let (shadow, shadow_reach) = if strength <= 0.0 || reach < 1.0 {
             (None, 0.0)
         } else {
-            let corner = (22.0 * scale).round();
+            let corner = (22.0 * scale * round).round();
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
             let px = shadow_pixels(n, reach, corner, strength);
@@ -936,9 +939,9 @@ impl Glass {
             let rim = c.CreateLinearGradientBrush()?;
             rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
             rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-            shape.SetStrokeThickness(1.0)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+            shape.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
             shape.SetStrokeBrush(&rim)?;
         }
 

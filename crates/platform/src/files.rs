@@ -1,6 +1,9 @@
 //! Finding files through the Windows Search Index (`SYSTEMINDEX`) via `Search.CollatorDSO`,
 //! with a warm reusable COM connection, WinRT `Storage::Search` fallback, and a fast
 //! cancellable bounded scan of user folders for systems where `%USERPROFILE%` is unindexed.
+mod everything;
+pub use everything::search as everything;
+
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -351,6 +354,13 @@ fn has_dot_segment(path: &str) -> bool {
     path.split(['\\', '/']).any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
 }
 
+fn of_use(path: &str) -> bool {
+    !path.is_empty() && !is_noisy_path(path)
+}
+/// What was typed, without the signs that mean something in a question.
+fn words(query: &str) -> impl Iterator<Item = String> + '_ {
+    query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':', '\0'], "")).filter(|w| !w.is_empty())
+}
 fn is_noisy_path(path: &str) -> bool {
     let low = path.to_ascii_lowercase();
     has_dot_segment(path) || OF_NO_USE.iter().any(|p| low.contains(p))

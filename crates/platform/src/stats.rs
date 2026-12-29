@@ -23,6 +23,13 @@ pub struct Disk {
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
 }
+impl Disk {
+    /// As Explorer calls it.
+    pub fn name(&self) -> String {
+        let label = if self.label.is_empty() { smooth_core::i18n::tr("Disk") } else { &self.label };
+        format!("{label} ({}:)", self.letter)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
