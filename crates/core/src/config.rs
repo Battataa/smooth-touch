@@ -388,6 +388,8 @@ pub struct Bar {
     pub hide: Hide,
     /// Darkens the empty space along the bar when a window is maximized (0.0 – 1.0).
     pub maximized_shade: f32,
+    /// The edge lights up under the pointer that calls the bar.
+    pub edge_glow: bool,
     /// A thin line stays at the edge while the bar is hidden.
     pub line: bool,
     /// Only while the bar never hides.
@@ -902,6 +904,7 @@ impl Default for Bar {
             start_at_logo: true,
             hide: Hide::Covered,
             maximized_shade: 0.0,
+            edge_glow: true,
             line: false,
             reserve_space: true,
             distance: 8.0,

@@ -127,10 +127,8 @@ fn comes_from(old: &What, new: &What, owner: Island, stats: &[Island], places: &
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) | What::Weather | What::Calendar => Some(Island::Status),
-        // The apps that found no room stay next to those that did.
-        What::Widget(i) if *i != Island::Apps => Some(*i),
-        _ => None,
+        What::Quick(_) | What::Calendar => Some(Island::Status),
+        _ => layout::widget_owner(w),
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
@@ -244,6 +242,8 @@ pub struct Overlay {
     pub input_bounds: (i32, i32, i32, i32),
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
+    /// A point of glass above the bar, see `feel`.
+    feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
     band: Option<Glass>,
     /// A window fills this screen, up to the bar.
@@ -337,6 +337,9 @@ impl Overlay {
         shade.SetIsVisible(false)?;
         let touch = Touch::new(gfx, Self::touch_size(scale), Self::glow(st))?;
         desk.Children()?.InsertAtTop(&shade)?;
+        let feeler = c.CreateSpriteVisual()?;
+        feeler.SetSize(Vector2 { X: 1.0, Y: 1.0 })?;
+        desk.Children()?.InsertAtTop(&feeler)?;
         desk.Children()?.InsertAtTop(&touch.visual)?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&panels)?;
@@ -355,6 +358,7 @@ impl Overlay {
             _target: target,
             shade,
             shade_opacity: 0.0,
+            feeler,
             band: None,
             line: None,
             filled: false,
@@ -523,6 +527,7 @@ impl Overlay {
                 up: st.cfg.bar.edge == Edge::Top,
             },
         )?;
+        self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self
@@ -687,6 +692,21 @@ impl Overlay {
     /// Is this point, in units of the interface, on the bar while that is one piece? There may be no island there.
     pub fn on_band(&self, st: &State, x: f32, y: f32) -> bool {
         self.whole(st) && self.band_place(st).contains(x * self.scale, y * self.scale)
+    }
+    /// Live glass is blurred together with what lies around it, but only as far as there is glass in the same window. The
+    /// islands would get brighter or darker whenever something opens above them, so a point of it lies there at all times.
+    fn feel(&self, st: &State) -> Result<()> {
+        // Liquid Glass takes its picture itself, and this would only cost time there.
+        let live = matches!(self.style.backdrop, Backdrop::Live) && self.style.liquid.is_none() && self.side == Side::Here;
+        if live {
+            let (r, far) = (self.band_place(st), (REACH - 2.0) * self.scale);
+            let y = if st.cfg.bar.edge == Edge::Bottom { r.y - far } else { r.bottom() + far };
+            self.feeler.SetOffset(Vector3 { X: self.m.w as f32 / 2.0, Y: y.round(), Z: 0.0 })?;
+            if let (Err(_), Ok(b)) = (self.feeler.Brush(), self.gfx.compositor.CreateHostBackdropBrush()) {
+                self.feeler.SetBrush(&b)?;
+            }
+        }
+        self.feeler.SetIsVisible(live)
     }
     /// One strip of glass with everything on it, or a piece for each island.
     fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
@@ -904,6 +924,7 @@ impl Overlay {
 
         self.unite(st, motion, held.map(|h| h.0))?;
         self.trace(st, motion)?;
+        self.feel(st)?;
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
         }
@@ -2082,6 +2103,8 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         let open = |what| Panel { what, monitor: 0, from: Rect::default(), at: None };
+        // In one pill, their panels would all grow out of that.
+        st.cfg.bar.stats_together = false;
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             st.cfg.bar.start_at_logo = true;
@@ -2101,6 +2124,9 @@ mod tests {
             // These belong to icons, which have to stay in sight.
             for what in [What::Widget(Island::Apps), What::Windows("a".into())] {
                 assert_eq!(grows_from(&st, &open(what.clone())), None);
+            }
+            for i in [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::ScreenTime, Island::Wallpaper] {
+                assert_eq!(grows_from(&st, &open(What::Widget(i))), (!floating).then_some(i), "{i:?}");
             }
         }
     }
