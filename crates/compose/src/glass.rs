@@ -522,7 +522,7 @@ pub struct Glass {
     shaded: Cell<bool>,
     lifted: Cell<(f32, f32)>,
     /// How much higher and rounder it is under the lens.
-    swells: Cell<(f32, f32)>,
+    swells: Cell<(f32, f32, f32)>,
     /// How much of that there is, 0 to 1: the strength of the lens, followed here for the picture in the glass.
     swollen: RefCell<Moving>,
     fade_until: Cell<Option<Instant>>,
@@ -661,7 +661,7 @@ impl Glass {
             bare: Cell::new(false),
             shaded: Cell::new(true),
             lifted: Cell::new((0.0, 0.0)),
-            swells: Cell::new((0.0, 0.0)),
+            swells: Cell::new((0.0, 0.0, 0.0)),
             swollen: RefCell::new(Moving::new(0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
@@ -1017,13 +1017,14 @@ impl Glass {
         v.cast::<Visual>()?.StartAnimation(h!("Opacity"), &x)
     }
 
-    /// Make room for what the lens magnifies: so much higher, away from the edge it rests on, and rounder.
-    pub fn swell(&self, lens: &Lens, by: (f32, f32)) -> Result<()> {
+    /// Make room for what the lens magnifies: so much wider and higher, away from the edge it rests on, and rounder.
+    pub fn swell(&self, lens: &Lens, by: (f32, f32, f32)) -> Result<()> {
         if self.swells.replace(by) == by {
             return Ok(());
         }
-        sum(&self.props, &self.parts, 3, Some((lens, by.0)))?;
-        sum(&self.props, &self.parts, 4, Some((lens, by.1)))
+        sum(&self.props, &self.parts, 2, Some((lens, by.0)))?;
+        sum(&self.props, &self.parts, 3, Some((lens, by.1)))?;
+        sum(&self.props, &self.parts, 4, Some((lens, by.2)))
     }
 
     /// The lens is on its way to the strength `k`, on the same spring.
@@ -1031,9 +1032,9 @@ impl Glass {
         self.swollen.borrow_mut().go(Instant::now(), k, on.into(), Default::default(), None);
     }
     fn swelled(&self, s: Shape, k: f32) -> Shape {
-        let ((up, round), ay) = (self.swells.get(), self.anchor.get().1);
+        let ((side, up, round), (ax, ay)) = (self.swells.get(), self.anchor.get());
         let r = s.rect;
-        Shape { rect: rect(r.x, r.y - up * k * ay, r.w, r.h + up * k), radius: s.radius + round * k }
+        Shape { rect: rect(r.x - side * k * ax, r.y - up * k * ay, r.w + side * k, r.h + up * k), radius: s.radius + round * k }
     }
     /// The shape with what the lens adds to it, as it is seen.
     pub fn seen(&self, now: Instant) -> Shape {

@@ -627,7 +627,6 @@ impl Page {
         above.Children()?.InsertAtTop(&pics)?;
         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
             cx.lens.shift(&pics.cast()?, views::bar::growth(cx.st, cx.scale).shift)?;
-            cx.lens.shift(&dots.cast()?, views::bar::down(cx.st) * cx.scale)?;
         }
         Ok(Page {
             root,
@@ -1367,7 +1366,7 @@ impl Page {
             }
         }
         let glow = p.filter(|_| rises.is_none()).and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
-        let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.st.cfg.bar.edge.upright() && !cx.motion.reduced);
+        let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.motion.reduced);
         // It is simply where the pointer is, on everything there is. Nothing slides after it.
         let time = cx.motion.content_in().mul_f32(0.6);
         match glow {
@@ -1375,7 +1374,7 @@ impl Page {
                 if self.hover.is_none() {
                     let mut f = hover(cx, (self.size.w, self.size.h))?;
                     if hug.is_some() {
-                        f = f.magnified(cx.lens, views::bar::growth(cx.st, k), (views::bar::HUG * k).round(), self.size.h)?;
+                        f = f.magnified(cx.lens, views::bar::growth(cx.st, k), (views::bar::HUG * k).round(), cx.st.cfg.bar.edge.upright())?;
                     }
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);

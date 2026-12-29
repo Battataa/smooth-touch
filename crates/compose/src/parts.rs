@@ -97,9 +97,9 @@ impl Frame {
         f.color(gfx, col)?;
         Ok(f)
     }
-    /// From now on it grows and moves with what is in it, `pad` away from that on every side. It may get `room`
-    /// larger than its area.
-    pub fn magnified(mut self, lens: &Lens, by: Growth, pad: f32, room: f32) -> Result<Frame> {
+    /// From now on it grows and moves with what is in it, `pad` away from that on every side. It may get as much
+    /// larger than its area as that is deep. `upright`: the bar runs down.
+    pub fn magnified(mut self, lens: &Lens, by: Growth, pad: f32, upright: bool) -> Result<Frame> {
         let c = self.visual.Compositor()?;
         let base = c.CreatePropertySet()?;
         for n in BASE {
@@ -107,11 +107,12 @@ impl Frame {
         }
         base.InsertScalar(ROUND, 0.0)?;
         let area = self.visual.Size()?;
-        self.visual.SetOffset(v3(0.0, -room))?;
-        self.visual.SetSize(v2(area.X, area.Y + room * 2.0))?;
-        let (more, shift) = (by.at("(g.x + g.w / 2)"), by.shift);
+        let (side, room) = if upright { (area.X, 0.0) } else { (0.0, area.Y) };
+        self.visual.SetOffset(v3(-side, -room))?;
+        self.visual.SetSize(v2(area.X + side * 2.0, area.Y + room * 2.0))?;
+        let (more, (across, down)) = (by.at(if upright { "(g.y + g.h / 2)" } else { "(g.x + g.w / 2)" }), by.shift);
         for (name, e) in [
-            (h!("Offset"), format!("Vector2(g.x - (g.w - {pad} * 2) * {more} / 2, g.y + {room} + l.k * {shift} - (g.h - {pad} * 2) * {more} / 2)")),
+            (h!("Offset"), format!("Vector2(g.x + {side} + l.k * {across} - (g.w - {pad} * 2) * {more} / 2, g.y + {room} + l.k * {down} - (g.h - {pad} * 2) * {more} / 2)")),
             (h!("Size"), format!("Vector2(g.w + (g.w - {pad} * 2) * {more}, g.h + (g.h - {pad} * 2) * {more})")),
             // As round as it is meant to be when it is large, and a circle as long as it is too small for that.
             (h!("CornerRadius"), format!("Vector2(1, 1) * Min(g.q, Min(g.w + (g.w - {pad} * 2) * {more}, g.h + (g.h - {pad} * 2) * {more}) / 2)")),
@@ -428,8 +429,8 @@ pub struct Growth {
     pub more: f32,
     /// How far from the pointer that begins.
     pub reach: f32,
-    /// How far down they go meanwhile.
-    pub shift: f32,
+    /// How far they go meanwhile, across and down.
+    pub shift: (f32, f32),
 }
 /// Growth falls off from a round top, so that nothing jerks when the pointer passes a middle, and fades out
 /// slowly. This part of the reach is round.
@@ -468,9 +469,9 @@ impl Lens {
         self.bind(&e)?;
         v.StartAnimation(h!("Scale"), &e)
     }
-    /// Let a visual go down by `y` while the lens is at work.
-    pub fn shift(&self, v: &Visual, y: f32) -> Result<()> {
-        let e = v.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(0, l.k * {y}, 0)")))?;
+    /// Let a visual go that far while the lens is at work.
+    pub fn shift(&self, v: &Visual, (x, y): (f32, f32)) -> Result<()> {
+        let e = v.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(l.k * {x}, l.k * {y}, 0)")))?;
         self.bind(&e)?;
         v.StartAnimation(h!("Offset"), &e)
     }

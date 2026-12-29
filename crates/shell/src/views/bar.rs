@@ -49,7 +49,7 @@ fn all(st: &State) -> f32 {
 const REACH: f32 = 130.0;
 /// Large icons grow less, or two of them would overlap. They are closest with the pointer between them.
 fn more(st: &State) -> f32 {
-    let between = Growth { all: 0.0, more: 1.0, reach: REACH, shift: 0.0 }.of(SLOT / 2.0);
+    let between = Growth { all: 0.0, more: 1.0, reach: REACH, shift: (0.0, 0.0) }.of(SLOT / 2.0);
     let most = st.cfg.bar.growth - 1.0 - all(st);
     ((SLOT / st.cfg.bar.icon_size - 1.0 - all(st)) / between).clamp(0.0, most)
 }
@@ -58,19 +58,15 @@ fn largest(st: &State) -> f32 {
     st.cfg.bar.icon_size * (1.0 + all(st) + more(st)) + HUG * 2.0
 }
 /// How much higher the island of the apps gets, so that the largest icon has as much room above as below. An upright one
-/// stays as it is.
+/// gets as much wider.
 pub fn swell(st: &State) -> Option<f32> {
-    (st.cfg.bar.magnify && st.cfg.bar.swell && !st.cfg.bar.edge.upright()).then(|| (largest(st) + below(st) * 2.0 - H).max(0.0))
-}
-/// How far that takes its lower edge down.
-pub fn down(st: &State) -> f32 {
-    swell(st).filter(|_| st.cfg.bar.edge == Edge::Top).unwrap_or(0.0)
+    (st.cfg.bar.magnify && st.cfg.bar.swell).then(|| (largest(st) + below(st) * 2.0 - H).max(0.0))
 }
 /// What happens to the app icons meanwhile, at a scale of `k`. They grow around their middle. When
-/// their island does too, the row moves so far that the largest one keeps its distance to the lower edge.
+/// their island does too, the row moves so far into the screen that the largest one keeps its distance to the marks at the edge.
 pub fn growth(st: &State, k: f32) -> Growth {
     let rise = swell(st).map_or(0.0, |_| st.cfg.bar.icon_size * (all(st) + more(st)) / 2.0);
-    Growth { all: all(st), more: more(st), reach: REACH * k, shift: (down(st) - rise) * k }
+    Growth { all: all(st), more: more(st), reach: REACH * k, shift: st.cfg.bar.edge.inward(rise * k) }
 }
 /// What the island of the apps has beside the first and the last of them: again as much as below.
 pub fn ends(st: &State) -> f32 {
@@ -199,7 +195,7 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx) = (ui.st, ui.ctx);
     let (sh, upright) = (ui.p.shared(), st.cfg.bar.edge.upright());
-    if let Some(whole) = whole(st, i, ctx.monitor).filter(|_| !super::keeps_row(st, ctx.monitor, i)) {
+    if let Some(whole) = whole(st, i, ctx.monitor).filter(|_| !super::has_buttons(st, ctx.monitor, i)) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
@@ -1568,6 +1564,17 @@ fn words_leave(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Re
     ui.p.moving = false;
     ui.p.unclip();
 }
+/// Where `n` keys begin in a pill, and how far they are apart. They are in the middle of it, or if the cover is in the way of
+/// that, in the middle of the `room` beside it. Where there is more of that they are a little further apart.
+fn key_row(room: Rect, n: usize) -> (f32, f32) {
+    let each = ((room.w - KEY_ROOM) / n as f32).clamp(KEY, KEY * 1.2).floor();
+    let all = each * n as f32;
+    let middle = (room.right() + 6.0) / 2.0;
+    let x = if middle - all / 2.0 >= room.x + KEY_ROOM / 2.0 { middle } else { room.cx() } - all / 2.0;
+    (x.round(), each)
+}
+/// What is kept free beside the keys, half of it on each side.
+const KEY_ROOM: f32 = 16.0;
 /// The keys of the music, which come up from below.
 fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: Rect, k: &crate::state::Keys) {
     use smooth_platform::media::Repeat;
@@ -1576,7 +1583,7 @@ fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: 
     let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
     let mut keys = vec![(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev, c.text), (true, play.0, play.1, Cmd::Toggle, c.text), (t.can_next, g::NEXT, tr("Next"), Cmd::Next, c.text)];
     // These two only where there is room for them.
-    if t.can_shuffle && t.can_repeat && room.w >= KEY * 5.0 {
+    if t.can_shuffle && t.can_repeat && room.w >= KEY * 5.0 + KEY_ROOM {
         keys.insert(0, (true, g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }));
         let (glyph, label) = if t.repeat == Repeat::One { (g::REPEAT_ONE, "Repeat one") } else { (g::REPEAT, "Repeat") };
         keys.push((true, glyph, label, Cmd::Repeat, if t.repeat == Repeat::Off { c.dim } else { tint }));
@@ -1584,13 +1591,13 @@ fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: 
     if st.rtl {
         keys.reverse();
     }
-    let x = (room.cx() - KEY * keys.len() as f32 / 2.0).round();
+    let (x, each) = key_row(room, keys.len());
     let off = (1.0 - k.up) * PILL_H;
     let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { Color::WHITE };
     ui.p.clip(room);
     ui.p.moving = k.up < 1.0;
     for (i, (can, glyph, label, cmd, col)) in keys.into_iter().enumerate() {
-        let r = rect(x + i as f32 * KEY, (PILL_H - 32.0) / 2.0, KEY, 32.0);
+        let r = rect(x + i as f32 * each, (PILL_H - 32.0) / 2.0, each, 32.0);
         let at = r.offset(0.0, off);
         if cmd == Cmd::Toggle {
             ui.p.circle(at.cx(), at.cy(), 15.0, col);
@@ -2131,11 +2138,12 @@ mod tests {
         let up = swell(&st).unwrap();
         let half = largest(&st) / 2.0;
         let beside = ends(&st) + SLOT / 2.0 - half;
-        // It grows around its middle, which moves. At the top of the screen the island grows down instead of up.
-        for edge in [Edge::Bottom, Edge::Top] {
+        // It grows around its middle, which moves. The island grows away from its edge of the screen.
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
             st.cfg.bar.edge = edge;
-            let middle = H / 2.0 - 1.0 + growth(&st, 1.0).shift;
-            let (top, bottom) = if edge == Edge::Bottom { (-up, H) } else { (0.0, H + up) };
+            assert_eq!(swell(&st), Some(up), "{edge:?}");
+            let middle = edge.turn(super::place(rect(0.0, 0.0, H, H), 20.0, edge).center_point()).1 + edge.turn(growth(&st, 1.0).shift).1;
+            let (top, bottom) = if matches!(edge, Edge::Bottom | Edge::Right) { (-up, H) } else { (0.0, H + up) };
             let (above, below) = (middle - half - top, bottom - middle - half);
             assert!((below - above).abs() < 0.01 && (below - beside).abs() <= 0.5, "{edge:?}: {above} {below} {beside}");
         }
@@ -2150,7 +2158,7 @@ mod tests {
             }
         }
         st.cfg.bar.swell = false;
-        assert_eq!((swell(&st), ends(&st), growth(&st, 1.0).shift), (None, 5.0, 0.0));
+        assert_eq!((swell(&st), ends(&st), growth(&st, 1.0).shift), (None, 5.0, (0.0, 0.0)));
     }
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
@@ -2252,6 +2260,44 @@ mod tests {
         assert_eq!(wide - size(&st, &sh, ctx, Island::Apps).0, SLOT);
     }
 
+    #[test]
+    fn the_buttons_of_an_upright_bar_stand_below_each_other() {
+        use super::*;
+        use crate::views::{keeps_row, still};
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.stats_together = true;
+        let ctx = Ctx { apps: 5, monitor: 0, w: 1920.0, h: 1080.0 };
+        let stats = *st.stats_on(0).first().expect("some are shown at first");
+        for i in [Island::Status, stats] {
+            for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+                st.cfg.bar.edge = edge;
+                // Buttons that stay while a panel opens are always painted next to each other.
+                assert_eq!(keeps_row(&st, 0, i), !edge.upright(), "{i:?} {edge:?}");
+                assert_eq!(still(&st, &sh, ctx, &What::Island(i), false).is_empty(), edge.upright(), "{i:?} {edge:?}");
+                let (w, h) = size(&st, &sh, ctx, i);
+                assert_eq!(h > w, edge.upright(), "{i:?} {edge:?}");
+            }
+        }
+    }
+    #[test]
+    fn the_keys_of_the_music_have_room_on_both_sides() {
+        use super::*;
+        // As the pill lays them out: beside the cover, up to its end.
+        let room = |width: f32| rect(40.0, 2.0, width - 46.0, PILL_H - 4.0);
+        for width in 160..460 {
+            let (width, r) = (width as f32, room(width as f32));
+            for n in if r.w >= KEY * 5.0 + KEY_ROOM { &[3, 5][..] } else { &[3] } {
+                let (x, each) = key_row(r, *n);
+                let end = x + each * *n as f32;
+                assert!(each >= KEY && x >= r.x - 0.5 && end <= width, "{width} {n}: {x} {end}");
+                let middle = (x + end) / 2.0;
+                let centred = (middle - width / 2.0).abs() <= 1.0;
+                assert!(centred || (middle - r.cx()).abs() <= 1.0, "{width} {n}: {middle}");
+                assert!(centred || width < 330.0, "a wide one has them in its middle: {width} {n}");
+            }
+        }
+    }
     #[test]
     fn nothing_on_an_upright_bar_is_wider_than_the_bar() {
         use super::*;

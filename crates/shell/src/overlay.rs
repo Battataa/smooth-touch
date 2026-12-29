@@ -1044,8 +1044,9 @@ impl Overlay {
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         if let Some((_, s)) = self.bar.iter().find(|b| b.0 == Island::Apps) {
             let up = views::bar::swell(st).filter(|_| !motion.reduced).unwrap_or(0.0);
-            let round = views::radius(st, &s.what, (s.rect.w, s.rect.h + up)) - views::radius(st, &s.what, (s.rect.w, s.rect.h));
-            s.glass.swell(&self.lens, ((up * self.scale).round(), round * self.scale))?;
+            let (side, high) = edge.turn((0.0, up));
+            let round = views::radius(st, &s.what, (s.rect.w + side, s.rect.h + high)) - views::radius(st, &s.what, (s.rect.w, s.rect.h));
+            s.glass.swell(&self.lens, ((side * self.scale).round(), (high * self.scale).round(), round * self.scale))?;
         }
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
         let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);
@@ -1083,11 +1084,12 @@ impl Overlay {
                     let quick = s.what == p.what || previews(&s.what, &p.what) || matches!((&s.what, &p.what), (What::Tip(_), What::Tip(_)));
                     let spring = if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) };
                     // From one island to the next, the content comes from the side that one is on.
-                    let side = p.from.cx() - s.owner;
+                    let along = edge.turn(p.from.center_point()).0;
+                    let side = along - s.owner;
                     // Not from app to app: the live pictures do not slide along, and whole panels would pass behind them.
                     let beside = side.abs() > 1.0 && !previews(&s.what, &p.what) && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
-                    let turn = spring.filter(|_| beside).and_then(|_| Turn::new(motion, (side.signum(), 0.0)));
-                    s.owner = p.from.cx();
+                    let turn = spring.filter(|_| beside).and_then(|_| Turn::new(motion, edge.turn((side.signum(), 0.0))));
+                    s.owner = along;
                     note(s.update(&cx, &p.what, r, dirty, spring, turn));
                 }
                 (None, Some(p)) => {
@@ -1115,7 +1117,7 @@ impl Overlay {
                     }
                     let make = || -> Result<Surface> {
                         let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor, None)?;
-                        s.owner = p.from.cx();
+                        s.owner = edge.turn(p.from.center_point()).0;
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
                         if p.what == What::Note {
@@ -1555,8 +1557,8 @@ impl Overlay {
     /// What a surface takes up right now, with the room for magnified icons.
     fn reach(&self, st: &State, s: &Surface) -> Rect {
         let up = views::bar::swell(st).filter(|_| self.swollen && s.what == What::Island(Island::Apps)).unwrap_or(0.0);
-        let y = if st.cfg.bar.edge == Edge::Bottom { s.rect.y - up } else { s.rect.y };
-        rect(s.rect.x, y, s.rect.w, s.rect.h + up)
+        let seat = self.seat(s.rect);
+        self.edge.place((self.ctx.w, self.ctx.h), Seat { deep: seat.deep + up, ..seat })
     }
     /// The part between the middle of an island and the edge of the screen. It belongs to the island
     /// too: the edge is easy to hit, and the pointer is there when it has called the bar. The first and the last one

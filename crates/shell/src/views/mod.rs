@@ -365,9 +365,14 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
 }
 /// How wide the panels with those buttons are.
 pub const PANEL: f32 = 400.0;
-/// Whether an island keeps its buttons in sight when it turns into a panel.
-pub fn keeps_row(st: &State, monitor: isize, i: Island) -> bool {
+/// Whether an island has several buttons, each with a panel of its own.
+pub fn has_buttons(st: &State, monitor: isize, i: Island) -> bool {
     i == Island::Status || st.stats_on(monitor).first() == Some(&i)
+}
+/// Whether an island keeps its buttons in sight when it turns into a panel. On an upright bar none does, and the buttons,
+/// which stand below each other there, are part of its own picture.
+pub fn keeps_row(st: &State, monitor: isize, i: Island) -> bool {
+    !st.cfg.bar.edge.upright() && has_buttons(st, monitor, i)
 }
 /// The island whose buttons a panel keeps, if it keeps any.
 pub fn row_of(st: &State, monitor: isize, w: &What) -> Island {

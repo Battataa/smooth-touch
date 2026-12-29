@@ -673,7 +673,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 0.4, leaves: false });
                     }
                     "music-long" => {
-                        st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
+                        let t = st.track.as_mut()?;
+                        (t.title, t.can_shuffle, t.can_repeat) = ("Northern Lights over the Old Harbour".into(), true, true);
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 1.0, leaves: false });
                     }
                     "music-short" => {
