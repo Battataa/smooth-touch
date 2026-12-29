@@ -63,15 +63,34 @@ pub fn grows_from(st: &State, p: &Panel) -> Option<Island> {
     }
 }
 
+/// Where the panels of the time island lie: in the order of its buttons, and the pages of the switches right of them.
+fn lies(w: &What) -> i32 {
+    match w {
+        What::Weather => 0,
+        What::Quick(Quick::Main) => 1,
+        What::Quick(Quick::Sound) => 3,
+        What::Quick(Quick::Power) => 4,
+        What::Quick(_) => 2,
+        _ => 5,
+    }
+}
+
 /// The side a panel comes from when it takes the place of another one in the same island: 1 is right.
 /// The start menu belongs to the apps, wherever they are. A page of the switches lies right of them.
-fn comes_from(old: &What, new: &What, places: &[(Island, Rect)]) -> f32 {
+fn comes_from(old: &What, new: &What, owner: Island, places: &[(Island, Rect)]) -> f32 {
     let x = |i: Island| places.iter().find(|p| p.0 == i).map(|p| p.1.cx());
     let start = match (x(Island::Pill), x(Island::Apps)) {
         (Some(pill), Some(apps)) if apps < pill => -1.0,
         _ => 1.0,
     };
     match (old, new) {
+        _ if owner == Island::Status => {
+            if lies(new) < lies(old) {
+                -1.0
+            } else {
+                1.0
+            }
+        }
         (_, What::Start) => start,
         (What::Start, _) => -start,
         (_, What::Home) => -1.0,
@@ -579,10 +598,8 @@ impl Overlay {
                         _ if (opens || closes) && views::keeps_row(*i) => Some((0.0, 0.0)),
                         _ if opens => Some((0.0, -edge)),
                         _ if closes => Some((0.0, edge)),
-                        // The buttons stay, and so does the panel. Only what is in it fades over.
-                        _ if views::keeps_row(*i) => None,
                         // Another panel in the same island, such as the brief after the start menu.
-                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, &places), 0.0)),
+                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, *i, &places), 0.0)),
                         _ => None,
                     };
                     let turn = from.filter(|_| !unseen).and_then(|from| Turn::new(motion, from));
@@ -1473,8 +1490,15 @@ mod tests {
     fn panels_of_one_island_come_from_their_side() {
         let (pill, apps) = ((Island::Pill, rect(100.0, 0.0, 50.0, 46.0)), (Island::Apps, rect(300.0, 0.0, 50.0, 46.0)));
         for (places, start) in [(vec![pill, apps], 1.0), (vec![(Island::Pill, apps.1), (Island::Apps, pill.1)], -1.0), (vec![pill], 1.0)] {
-            assert_eq!(comes_from(&What::Home, &What::Start, &places), start);
-            assert_eq!(comes_from(&What::Start, &What::Home, &places), -start);
+            assert_eq!(comes_from(&What::Home, &What::Start, Island::Pill, &places), start);
+            assert_eq!(comes_from(&What::Start, &What::Home, Island::Pill, &places), -start);
+        }
+        // The buttons lie in this order, and so do their panels.
+        let row = [What::Weather, What::Quick(Quick::Main), What::Quick(Quick::Wifi), What::Quick(Quick::Sound), What::Quick(Quick::Power), What::Calendar];
+        for (i, a) in row.iter().enumerate() {
+            for b in &row[i + 1..] {
+                assert_eq!((comes_from(a, b, Island::Status, &[]), comes_from(b, a, Island::Status, &[])), (1.0, -1.0), "{a:?} {b:?}");
+            }
         }
     }
     #[test]
