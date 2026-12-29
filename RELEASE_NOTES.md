@@ -8,6 +8,7 @@
 - A maximised Windows Terminal leaves no gap at the edge, and the login code is taken instead of an order number next to it.
 - The buttons of the music are spaced evenly, in the pill and in the home panel.
 - The dots under the icons stay in place while a bar at the top magnifies, and the light of a click stays inside the highlight.
+- What a click on the clock opens is a plain choice now, the calendar or Home: Settings → Home panel.
 
 ### New from Smooth 0.7.0
 
