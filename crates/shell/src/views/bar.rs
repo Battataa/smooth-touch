@@ -596,11 +596,11 @@ fn stat(f: &mut Flow, st: &State, i: Island) {
             v
         }
         Island::Cpu => {
-            f.icon(g::CPU, 15.0, c.dim);
+            gauge(f, s.cpu, g::CPU);
             s.cpu
         }
         Island::Gpu => {
-            f.text("GPU", 11.5, 600, c.dim);
+            gauge(f, s.gpu, g::SCREEN);
             s.gpu
         }
         Island::Disk => {
