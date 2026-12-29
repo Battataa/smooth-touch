@@ -2,8 +2,9 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
+use smooth_core::store;
 use smooth_core::toast::{face, lines, link, words, Face};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
 use std::path::PathBuf;
@@ -137,10 +138,21 @@ fn ask(n: &UserNotification) -> Result<Note> {
 
 /// Removing or clearing a notification through the listener does not always take: Windows keeps handing
 /// the same ones back, so they would reappear. We remember the ids the user got rid of and leave them out
-/// until Windows drops them for good. `present` are the ids it lists now.
-fn still_gone(gone: &mut HashSet<u32>, present: &[u32]) {
-    // Once Windows forgets one, so do we, so a later notification may reuse its id.
-    gone.retain(|id| present.contains(id));
+/// until Windows drops them for good. That may take days, so they are written down with the time they came at.
+type Gone = BTreeMap<u32, i64>;
+fn gone_file() -> PathBuf {
+    crate::util::data_dir().join("cleared.json")
+}
+/// Whether this is one of them, and not a later one that was given the same number.
+fn is_gone(gone: &Gone, id: u32, at: i64) -> bool {
+    gone.get(&id).is_some_and(|g| (g - at).abs() < 120)
+}
+/// Once Windows forgets one, so do we. `present` is what it lists now. Nothing at all may also mean that its list is
+/// just being written anew.
+fn still_gone(gone: &mut Gone, present: &[(u32, i64)]) {
+    if !present.is_empty() {
+        gone.retain(|id, at| present.iter().any(|p| p.0 == *id && (p.1 - *at).abs() < 120));
+    }
 }
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
@@ -158,7 +170,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let (mut late, mut asks): (Option<Instant>, _) = (None, Asks::default());
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
-        let mut gone: HashSet<u32> = HashSet::new();
+        let mut gone: Gone = store::load(&gone_file());
+        let mut written = gone.clone();
         let (mut looks, mut before) = (Looks::default(), Instant::now());
         let mut hurry: Option<Instant> = None;
         loop {
@@ -167,12 +180,13 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             match rx.recv_timeout(if hurry.is_some_and(|t| t > Instant::now()) { Duration::from_millis(80) } else { TURN }) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
-                    gone.insert(id);
+                    let at = last.iter().find(|n| n.id == id).map_or_else(crate::util::now, |n| n.at);
+                    gone.entry(id).or_insert(at);
                     looks.again();
                 }
                 Ok(Cmd::Clear) => {
                     let _ = l.ClearNotifications();
-                    gone.extend(last.iter().map(|n| n.id));
+                    gone.extend(last.iter().map(|n| (n.id, n.at)));
                     looks.again();
                 }
                 Ok(Cmd::Look) => looks.again(),
@@ -182,6 +196,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Cmd::Stop) | Err(_) => break,
+            }
+            if gone != written && store::save(&gone_file(), &gone).is_ok() {
+                written = gone.clone();
             }
             if before.elapsed() >= IDLE {
                 looks.again();
@@ -200,10 +217,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 looks.again();
                 continue;
             }
-            let (ids, mut now): (Vec<u32>, Vec<Note>) = match read(&last) {
+            let mut now: Vec<Note> = match read(&last) {
                 Some(v) => {
                     late = None;
-                    (v.iter().map(|n| n.id).collect(), v)
+                    still_gone(&mut gone, &v.iter().map(|n| (n.id, n.at)).collect::<Vec<_>>());
+                    v
                 }
                 // Windows may be busy with it.
                 None if late.get_or_insert_with(Instant::now).elapsed() < PATIENCE => {
@@ -218,23 +236,22 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                         // To see how it was left.
                         looks.again();
                         let Ok(list) = list else { continue };
-                        ((&list).into_iter().filter_map(|n| n.Id().ok()).collect(), list.into_iter().filter_map(|n| ask(&n).ok()).collect())
+                        list.into_iter().filter_map(|n| ask(&n).ok()).collect()
                     } else if seen.is_some() {
                         if !asks.knows(&mark) {
                             looks.again();
                         }
                         // Still the same, except for what the user got rid of.
-                        (last.iter().map(|n| n.id).chain(gone.iter().copied()).collect(), last.clone())
+                        last.clone()
                     } else {
                         looks.again();
                         continue;
                     }
                 }
             };
-            still_gone(&mut gone, &ids);
             now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
             // Leave out the ones the user got rid of, so a closed panel stays cleared.
-            now.retain(|n| !gone.contains(&n.id));
+            now.retain(|n| !is_gone(&gone, n.id, n.at));
             now.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
             let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
             // What was there before we started is not news.
@@ -363,28 +380,28 @@ mod tests {
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {
         // The user cleared while 1, 2 and 3 were listed.
-        let mut gone = HashSet::from([1, 2, 3]);
+        let all = [(1, 1000), (2, 2000), (3, 3000)];
+        let mut gone = Gone::from(all);
+        let held = |g: &Gone| all.iter().filter(|(id, at)| is_gone(g, *id, *at)).map(|n| n.0).collect::<Vec<_>>();
         // Windows keeps handing the same ones back: still left out, so the reopened panel is empty.
-        still_gone(&mut gone, &[3, 2, 1]);
-        assert_eq!(gone, HashSet::from([1, 2, 3]));
-        // Windows finally drops 2: forgotten, the other two stay out.
-        still_gone(&mut gone, &[1, 3]);
-        assert_eq!(gone, HashSet::from([1, 3]));
-        // A genuinely new notification is not held back.
-        still_gone(&mut gone, &[1, 3, 4]);
-        assert!(!gone.contains(&4));
-        // Once they all leave, nothing is remembered and an id may be reused.
+        still_gone(&mut gone, &all);
+        assert_eq!(held(&gone), [1, 2, 3]);
+        // Also after Smooth was started again, and when the list was empty for a moment.
+        let mut gone: Gone = serde_json::from_str(&serde_json::to_string(&gone).unwrap()).unwrap();
         still_gone(&mut gone, &[]);
-        assert!(gone.is_empty());
+        assert_eq!(held(&gone), [1, 2, 3]);
+        // Windows finally drops 2: forgotten, the other two stay out. A new one is not held back.
+        still_gone(&mut gone, &[(1, 1000), (3, 3000), (4, 4000)]);
+        assert_eq!(held(&gone), [1, 3]);
+        assert!(!is_gone(&gone, 4, 4000));
     }
 
     #[test]
-    fn one_removed_notification_does_not_come_back() {
-        // The user dismissed 7 while 7 and 8 were listed.
-        let mut gone = HashSet::from([7]);
-        still_gone(&mut gone, &[7, 8]);
-        assert!(gone.contains(&7), "held back while Windows still lists it");
-        still_gone(&mut gone, &[8]);
-        assert!(gone.is_empty(), "forgotten once Windows drops it");
+    fn a_number_that_is_used_again_is_not_held_back() {
+        let mut gone = Gone::from([(7, 1000)]);
+        assert!(is_gone(&gone, 7, 1001), "the clocks may differ a little");
+        assert!(!is_gone(&gone, 7, 90_000));
+        still_gone(&mut gone, &[(7, 90_000)]);
+        assert!(gone.is_empty());
     }
 }
