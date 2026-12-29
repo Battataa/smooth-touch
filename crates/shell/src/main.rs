@@ -118,6 +118,9 @@ fn run(trial: bool) {
         install::failed(&e);
         std::process::exit(1);
     }
+    // All is saved and given back. Pictures that threads still keep would only now let go of the graphics card,
+    // when Windows is already taking the program apart, and bring it down. The watcher would then start it again.
+    util::end_process(0)
 }
 
 /// Ends what cannot go on, without going back up the stack: the code for that would be a third of the program.
