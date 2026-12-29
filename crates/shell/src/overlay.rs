@@ -127,6 +127,18 @@ fn comes_from(old: &What, new: &What, owner: Island, stats: &[Island], places: &
     }
 }
 
+/// The same for one that floats, which comes from the side its button is on: 1 is further along the bar, and 0 the same place.
+/// `was` and `now`: where the two buttons are. The time island knows the order of its own, wherever a panel was opened from.
+fn beside(old: &What, new: &What, was: f32, now: f32) -> f32 {
+    let status = |w: &What| panel_owner(w) == Some(Island::Status);
+    let order = if status(old) && status(new) { lies(new) - lies(old) } else { 0 };
+    match order {
+        0 if (now - was).abs() <= 1.0 => 0.0,
+        0 => (now - was).signum(),
+        n => n.signum() as f32,
+    }
+}
+
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
@@ -1075,6 +1087,8 @@ impl Overlay {
             (&mut self.note, card, (0.5, 0.5)),
             (&mut self.tip, tip, grow),
         ];
+        // The button something was opened with, along the bar. Its panel may be anchored to the whole island instead.
+        let button = |p: &Panel| edge.turn(panel.as_ref().filter(|o| o.what == p.what).map_or(p.from, |o| o.from).center_point()).0;
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
@@ -1084,11 +1098,11 @@ impl Overlay {
                     let quick = s.what == p.what || previews(&s.what, &p.what) || matches!((&s.what, &p.what), (What::Tip(_), What::Tip(_)));
                     let spring = if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) };
                     // From one island to the next, the content comes from the side that one is on.
-                    let along = edge.turn(p.from.center_point()).0;
-                    let side = along - s.owner;
+                    let along = button(&p);
+                    let side = beside(&s.what, &p.what, s.owner, along);
                     // Not from app to app: the live pictures do not slide along, and whole panels would pass behind them.
-                    let beside = side.abs() > 1.0 && !previews(&s.what, &p.what) && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
-                    let turn = spring.filter(|_| beside).and_then(|_| Turn::beside(motion, edge.turn((side.signum(), 0.0))));
+                    let slides = side != 0.0 && !previews(&s.what, &p.what) && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
+                    let turn = spring.filter(|_| slides).and_then(|_| Turn::beside(motion, edge.turn((side, 0.0))));
                     s.owner = along;
                     note(s.update(&cx, &p.what, r, dirty, spring, turn));
                 }
@@ -1117,7 +1131,7 @@ impl Overlay {
                     }
                     let make = || -> Result<Surface> {
                         let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor, None)?;
-                        s.owner = edge.turn(p.from.center_point()).0;
+                        s.owner = button(&p);
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
                         if p.what == What::Note {
@@ -2168,6 +2182,20 @@ fn shaded(st: &State, w: &What, h: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_panel_comes_from_the_side_its_button_is_on() {
+        use smooth_core::config::Island;
+        // From the first button of the time island to the last one, even if all were opened from its middle.
+        let order = [What::Weather, What::Quick(Quick::Main), What::Quick(Quick::Sound), What::Calendar];
+        for (i, a) in order.iter().enumerate() {
+            for (k, b) in order.iter().enumerate() {
+                assert_eq!(beside(a, b, 80.0, 80.0), (k as f32 - i as f32).signum() * (i != k) as u8 as f32, "{a:?} to {b:?}");
+            }
+        }
+        // Between two islands it is where they are.
+        assert_eq!(beside(&What::Weather, &What::Widget(Island::Gpu), 80.0, 300.0), 1.0);
+        assert_eq!(beside(&What::Home, &What::Calendar, 900.0, 80.0), -1.0);
+    }
     #[test]
     fn panels_of_one_island_come_from_their_side() {
         let (pill, apps) = ((Island::Pill, rect(100.0, 0.0, 50.0, 46.0)), (Island::Apps, rect(300.0, 0.0, 50.0, 46.0)));
