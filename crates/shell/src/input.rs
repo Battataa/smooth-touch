@@ -185,13 +185,14 @@ impl App {
                         let (slot, place, px, py) = (*slot, *place, *px, *py);
                         // It stays under the pointer the way it was taken.
                         let middle = self.screens[n].spot(slot, place).map_or((px, py), |s| s.1.center_point());
-                        let small = if self.motion.reduced { 1.0 } else { crate::surface::CARRIED };
-                        self.game_grip = ((px - middle.0) * small, (py - middle.1) * small);
+                        self.st.lifted_grip = (px - middle.0, py - middle.1);
+                        // One that is still landing is taken anew.
+                        self.st.lifted = None;
                         self.hide_tip();
                         self.feel(n, slot, place, None);
                         // The highlight would stay behind.
                         self.point(n, None);
-                        let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.clear());
+                        let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.clear(&id));
                         self.grab = Grab::Game(id, h, slot);
                         self.drag_game(n, x, y);
                     }
@@ -880,7 +881,7 @@ impl App {
     fn drag_game(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Game(id, _, slot) = &self.grab else { return };
         let (id, slot) = (id.clone(), *slot);
-        let (scale, grip) = (self.screens[n].scale, self.game_grip);
+        let (scale, grip) = (self.screens[n].scale, self.st.lifted_grip);
         let mut pull = 0.0;
         let held = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
             let edge = y - s.rect.y;
@@ -916,7 +917,9 @@ impl App {
         let all = s.page.order().into_iter().filter_map(|p| Some((s.page.spot(p)?.drag.clone()?, s.page.place(p)?.center_point())));
         let (ids, centres): (Vec<String>, Vec<_>) = all.unzip();
         let Some(from) = ids.iter().position(|i| *i == id) else { return };
-        let to = drop_gap(&centres, from, px, py);
+        // The middle of it as it is seen, smaller around the pointer.
+        let less = if self.motion.reduced { 0.0 } else { 1.0 - crate::surface::CARRIED };
+        let to = drop_gap(&centres, from, px + grip.0 * less, py + grip.1 * less);
         // The others stay where they are until it is let go. A line shows where it would go.
         if self.st.lifted_to != to {
             self.st.lifted_to = to;

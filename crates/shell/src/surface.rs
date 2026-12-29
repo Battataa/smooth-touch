@@ -791,12 +791,13 @@ impl Page {
         let k = cx.scale;
         let (pics, dots) = (self.pics.Children()?, self.dots.Children()?);
         let list = std::mem::take(&mut self.out.sprites);
-        let first = self.sprites.is_empty();
+        let (first, mut came) = (self.sprites.is_empty(), false);
         let mut old = std::mem::take(&mut self.sprites);
         for s in &list {
             let r = px(s.r, k);
             let was = old.remove(&s.key);
             let fresh = was.is_none();
+            came |= fresh;
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
             let q = r.h / 2.0;
             match &s.draw {
@@ -836,7 +837,8 @@ impl Page {
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
                         let ground = if s.draw == Drawn::Mark || cover { r.h / 2.0 } else { self.ground(cx, r.h) };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
+                        let (x, y) = if cover { cx.st.lifted_grip } else { (0.0, 0.0) };
+                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0 + x * k, Y: ground + y * k, Z: 0.0 })?;
                     }
                     // It was as large under the pointer already, and stays so until it is let go.
                     if cover && !cx.motion.reduced {
@@ -852,8 +854,10 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, views::bar::growth(cx.st, k))?;
                         }
                     }
-                    if cover && !fresh {
-                        if self.held.as_deref() != Some(&s.key) {
+                    if cover {
+                        if fresh {
+                            glide(holder, r.x, r.y, None)?;
+                        } else if self.held.as_deref() != Some(&s.key) {
                             settle(holder, r.x, r.y, cx.motion.landing())?;
                         }
                     } else if self.held.as_deref() != Some(&s.key) {
@@ -887,8 +891,11 @@ impl Page {
             self.gone.push((host.clone(), v, Instant::now() + out));
         }
         self.out.sprites = list;
-        // New ones came in on top.
-        self.raise_held()
+        // New ones came in on top. Otherwise it stays where it is: what is taken out and put back can be seen to jump.
+        if came {
+            self.raise_held()?;
+        }
+        Ok(())
     }
     fn raise_held(&self) -> Result<()> {
         if let Some((holder, _)) = self.held.as_ref().and_then(|k| self.sprites.get(k)?.pic.as_ref()) {
@@ -1068,8 +1075,11 @@ impl Page {
             find(&b.out).map(|(r, s)| (r.offset(b.area.x, b.area.y - b.scroll), s))
         })
     }
-    /// What is on its way out goes at once.
-    pub fn clear(&mut self) {
+    /// What is on its way out goes at once, and so does the picture of what is taken now.
+    pub fn clear(&mut self, taken: &str) {
+        if let Some((holder, _)) = self.sprites.remove(taken).and_then(|l| l.pic) {
+            self.drop_part(&holder);
+        }
         for (host, v, _) in self.gone.drain(..) {
             let _ = host.Children().and_then(|c| c.Remove(&v));
         }

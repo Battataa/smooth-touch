@@ -671,6 +671,8 @@ pub struct State {
     pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
     /// The game that is being moved to another place, and where in the panel it was picked up.
     pub lifted: Option<(String, f32, f32)>,
+    /// Where the pointer has it, from its middle. It shrinks around that point.
+    pub lifted_grip: (f32, f32),
     /// The place among the others that it would take, and beside which one the gap is, after it or before.
     pub lifted_to: Option<(usize, usize, bool)>,
 
@@ -851,6 +853,7 @@ impl State {
             steam_status: None,
             playing: vec![],
             lifted: None,
+            lifted_grip: (0.0, 0.0),
             lifted_to: None,
             tab: Tab::Stash,
             day: Date::of(now),

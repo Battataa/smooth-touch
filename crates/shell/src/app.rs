@@ -304,8 +304,6 @@ pub struct App {
     pill_anim: Option<(Instant, f32, f32)>,
     /// The frame of the last step of it, and when that was.
     pill_frame: (u64, Instant),
-    /// Where a cover is held, from its middle.
-    pub game_grip: (f32, f32),
     /// How fast the list goes on under it, and its last step.
     pub game_pull: f32,
     pub pull_frame: (u64, Instant),
@@ -499,7 +497,6 @@ impl App {
             tray_menu: None,
             pill_anim: None,
             pill_frame: (0, Instant::now()),
-            game_grip: (0.0, 0.0),
             game_pull: 0.0,
             pull_frame: (0, Instant::now()),
             covered: vec![],
