@@ -672,7 +672,7 @@ fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
     let mut a = r.inset(14.0, 0.0);
     if on {
-        ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent);
+        ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.ink);
     }
     ui.text(label, a, 13.0, if on { 600 } else { 400 }, c.text);
     ui.spot(r, label, 12.0, act).role = Role::Radio(on);
@@ -706,7 +706,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                     ui.spot(r, &w.ssid, 12.0, act).role = Role::Radio(w.connected);
                 }
                 let mut r = r.inset(12.0, 0.0);
-                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
+                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.ink } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
@@ -818,7 +818,7 @@ fn under_way(connect: bool) -> &'static str {
 fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): (&str, smooth_core::color::Color), on: bool, battery: Option<u8>, act: Option<Act>) {
     let c = ui.c;
     let mut q = r.inset(12.0, 0.0);
-    ui.p.icon(glyph, q.cut_left(20.0), 15.0, if on { c.accent } else { c.dim });
+    ui.p.icon(glyph, q.cut_left(20.0), 15.0, if on { c.ink } else { c.dim });
     q.cut_left(12.0);
     match &act {
         Some(Act::Device(_, connect) | Act::Vpn(_, connect)) => {

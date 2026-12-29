@@ -567,7 +567,7 @@ fn stat(f: &mut Flow, st: &State, i: Island) {
 fn traffic(f: &mut Flow, st: &State) {
     let c = f.c;
     for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-        f.text(&glyph.to_string(), 13.0, 600, c.accent);
+        f.text(&glyph.to_string(), 13.0, 600, c.ink);
         f.gap(4.0);
         f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
         f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
@@ -762,12 +762,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     if a.phase.waits() {
                         Some(c.warn)
                     } else if a.phase == smooth_core::agents::Phase::Working {
-                        Some(c.accent)
+                        Some(c.ink)
                     } else {
                         None
                     }
                 })
-                .or_else(|| st.t3_chat.sending.then_some(c.accent));
+                .or_else(|| st.t3_chat.sending.then_some(c.ink));
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
@@ -959,7 +959,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 if d.charging {
                     f.gap(2.0);
-                    f.add(11.0, |ui, r| ui.p.icon(g::BOLT, r, 11.0, c.accent));
+                    f.add(11.0, |ui, r| ui.p.icon(g::BOLT, r, 11.0, c.ink));
                 }
             }
             f.gap(PAD);
@@ -1213,7 +1213,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
                     }
                     if let Some(a) = artist {
                         ui.p.clip(clip_r);
-                        let sub = if st.lyric().is_some() { c.accent } else { c.dim };
+                        let sub = if st.lyric().is_some() { c.ink } else { c.dim };
                         ui.text(second, a, 11.5, 400, sub);
                         ui.p.unclip();
                     }
@@ -1417,7 +1417,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
             f.gap(16.0);
-            f.icon(g::CALENDAR, 15.0, c.accent);
+            f.icon(g::CALENDAR, 15.0, c.ink);
             f.gap(10.0);
             let w = f.sh.measure(&title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));

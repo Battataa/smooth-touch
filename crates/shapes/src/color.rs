@@ -166,6 +166,8 @@ pub struct Palette {
     pub glow: Color,
     pub line: Color,
     pub accent: Color,
+    /// The accent for small text and icons, which are lost sooner than a surface is.
+    pub ink: Color,
     pub on_accent: Color,
     /// Glass tint, top and bottom.
     pub tint: (Color, Color),
@@ -178,6 +180,18 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// With an accent that somebody chose: it is shown just as it is. Only text in that colour is made to be readable, and
+    /// what could not be seen at all is made a little lighter or darker.
+    pub fn picked(dark: bool, accent: Color, strength: f32) -> Self {
+        let p = Self::new(dark, if dark { readable(accent) } else { accent }, strength);
+        let (glass, away) = if dark { (rgb(0x131318), Color::WHITE) } else { (Color::WHITE, Color::BLACK) };
+        let mut accent = accent;
+        while accent.contrast(glass) < 1.2 {
+            accent = accent.mix(away, 0.04);
+        }
+        let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+        Self { accent, on_accent, ..p }
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -198,6 +212,7 @@ impl Palette {
                 glow: Color::WHITE.alpha(0.065),
                 line: Color::WHITE.alpha(0.09),
                 accent,
+                ink: accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
@@ -227,6 +242,7 @@ impl Palette {
                 glow: Color::BLACK.alpha(0.045),
                 line: Color::BLACK.alpha(0.08),
                 accent,
+                ink: accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
                 solid: Color::from_hsl(h, 0.16, 0.95),
@@ -281,6 +297,27 @@ mod tests {
                     assert!(dim >= faint * 1.4, "the two greys can be told apart: {dim} {faint}");
                 }
             }
+        }
+    }
+    #[test]
+    fn a_chosen_accent_is_shown_as_it_is() {
+        for h in (0..360).step_by(15) {
+            for (s, v) in [(1.0, 1.0), (1.0, 0.8), (0.6, 0.9), (1.0, 0.5)] {
+                let c = Color::from_hsv(h as f32, s, v);
+                for dark in [true, false] {
+                    let p = Palette::picked(dark, c, 0.7);
+                    let glass = if dark { rgb(0x131318) } else { Color::WHITE };
+                    if c.contrast(glass) >= 1.2 {
+                        assert_eq!(p.accent, c, "hue {h} dark {dark}");
+                    }
+                    assert!(p.on_accent.contrast(p.accent) > 3.0, "on hue {h} dark {dark}");
+                    assert!(p.ink.contrast(glass) >= 4.4, "ink of hue {h} dark {dark}: {}", p.ink.contrast(glass));
+                }
+            }
+        }
+        for c in [Color::BLACK, Color::WHITE] {
+            assert!(Palette::picked(true, c, 0.7).accent.contrast(rgb(0x131318)) >= 1.2);
+            assert!(Palette::picked(false, c, 0.7).accent.contrast(Color::WHITE) >= 1.2);
         }
     }
     #[test]

@@ -202,7 +202,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
-            for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
+            for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.ink, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
                 ui.card(r);
                 ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
@@ -404,7 +404,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), size, 400, c.faint);
         sky(ui, *s, (6..21).contains(h), rect(r.x, r.y + 18.0, r.w, 24.0), 17.0);
         ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
-        ui.center(&if *rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
+        ui.center(&if *rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.ink);
     }
     a.cut_top(10.0);
     let (lo, hi) = w.days.iter().take(5).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
@@ -808,7 +808,7 @@ fn t3_chat_body(ui: &mut Ui) {
             rect(row.right() - bw - 4.0, row.y, bw, bh)
         } else {
             let badge = rect(row.x + 2.0, row.y + 6.0, 18.0, 18.0);
-            ui.p.icon(g::SPARKLE, badge, 12.5, c.accent);
+            ui.p.icon(g::SPARKLE, badge, 12.5, c.ink);
             rect(row.x + 24.0, row.y, bw, bh)
         };
 

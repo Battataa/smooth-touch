@@ -80,7 +80,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
             }
             ui.spot(r, name, 10.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
             let mut q = r.inset(11.0, 0.0);
-            ui.p.icon(gl, q.cut_left(18.0), 14.0, if on { c.accent } else { c.dim });
+            ui.p.icon(gl, q.cut_left(18.0), 14.0, if on { c.ink } else { c.dim });
             q.cut_left(11.0);
             ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
             if x == Page::About && ui.st.update.newer().is_some() {
@@ -1136,6 +1136,8 @@ fn accent(l: &mut List) {
             // Show current hue/sat marker dot.
             let active = if is_custom { custom_col } else { st.accent };
             let (h, s, v) = active.hsv();
+            // As bright as what a click on it gives.
+            l.ui.p.circle(wheel.cx(), wheel.cy(), wheel_sz / 2.0 - 0.5, smooth_core::color::Color::BLACK.alpha(1.0 - v.max(0.25)));
             let rad = wheel_sz / 2.0 - 1.0;
             let ang = h.to_radians();
             let mx = wheel.cx() + ang.cos() * s * rad;

@@ -2188,9 +2188,9 @@ impl App {
         };
         let accent = match cfg.look.accent.as_str() {
             "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
-            // The file can say any colour, also one that would be lost on dark glass.
-            c => Color::parse(c).map(|c| if dark { smooth_core::color::readable(c) } else { c }),
+            _ => None,
         };
+        let picked = Color::parse(&cfg.look.accent);
         let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
             style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
@@ -2201,7 +2201,10 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = match picked {
+            Some(c) => Palette::picked(dark, c, cfg.look.tint),
+            None => Palette::new(dark, accent, cfg.look.tint),
+        };
         if crate::icons::LIGHT.swap(!dark, Relaxed) == dark {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }

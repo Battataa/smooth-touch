@@ -171,7 +171,7 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     if n == st.selected {
         r.cut_right(ACTIONS);
     } else if i.pinned {
-        ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
+        ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.ink);
     }
     ui.text(&title(i), rect(r.x, r.y + 8.0, r.w, 20.0), 13.0, if matches!(i.kind, StashKind::Text(_)) { 400 } else { 600 }, c.text);
     let sub = [ago(st, i.at), about(i)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -326,7 +326,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 ui.center(site.split(['/', '?', '#']).next().unwrap_or(&site), a.cut_top(24.0), 17.0, 600, c.text);
                 a.cut_top(4.0);
                 ui.p.clip(a);
-                ui.p.text(t, a, TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.accent, wrap: true });
+                ui.p.text(t, a, TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.ink, wrap: true });
                 ui.p.unclip();
             }
             // A few words get the whole place.

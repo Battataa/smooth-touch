@@ -181,7 +181,7 @@ impl Body {
         match (self.out.caret, &self.caret) {
             (Some(r), Some(c)) => c.place(px(r, k))?,
             (Some(r), None) => {
-                let c = Caret::new(cx.gfx, cx.st.pal.accent)?;
+                let c = Caret::new(cx.gfx, cx.st.pal.ink)?;
                 kids.InsertAtTop(&c.visual)?;
                 c.place(px(r, k))?;
                 self.caret = Some(c);
@@ -697,7 +697,7 @@ impl Page {
         match self.out.caret {
             Some(r) => {
                 if self.caret.is_none() {
-                    let c = Caret::new(cx.gfx, pal.accent)?;
+                    let c = Caret::new(cx.gfx, pal.ink)?;
                     // It belongs to the text, and goes when that goes.
                     self.chrome.visual.Children()?.InsertAtTop(&c.visual)?;
                     self.caret = Some(c);
