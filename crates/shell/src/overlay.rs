@@ -753,7 +753,8 @@ impl Overlay {
         if self.side != Side::Gone {
             for (i, s) in &self.bar {
                 // A panel, a message that is higher than the strip and what hangs on the pointer have glass of their own.
-                let flat = matches!(s.what, What::Island(_)) && s.rect.h <= views::bar::PILL_H && held != Some(*i);
+                let flat = rests(&s.what, s.rect.h) && held != Some(*i);
+                s.glass.shade(shaded(st, &s.what, s.rect.h), time)?;
                 s.glass.bare(whole && flat, time)?;
             }
         }
@@ -920,6 +921,7 @@ impl Overlay {
                     let slides = *i == Island::Pill && what == What::Island(*i);
                     let make = || -> Result<(Surface, Carrier)> {
                         let s = Surface::new(&cx, &self.style, size, &what, *r, edge, row)?;
+                        s.glass.shade(shaded(st, &what, r.h), Duration::ZERO)?;
                         let c = Carrier::new(&self.gfx, &s.glass)?;
                         self.bars.Children()?.InsertAtTop(&c.visual)?;
                         Ok((s, c))
@@ -2085,6 +2087,15 @@ fn pixels(r: Rect, scale: f32, (x, y): (i32, i32)) -> Option<[i16; 4]> {
     Some([at(x, r.x)?, at(y, r.y)?, at(x, r.right())?, at(y, r.bottom())?])
 }
 
+/// Whether an island is as it lies on the bar: neither open, nor higher because of a message.
+fn rests(w: &What, h: f32) -> bool {
+    matches!(w, What::Island(_)) && h <= views::bar::PILL_H
+}
+/// Whether an island throws a shadow.
+fn shaded(st: &State, w: &What, h: f32) -> bool {
+    !(st.cfg.look.shadows_open && rests(w, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2264,6 +2275,16 @@ mod tests {
         assert_eq!((from(&st, Island::Cpu), st.on_screen(Island::Gpu, 0)), (Some(Island::Memory), false));
         st.cfg.bar.main_only.push(Island::Cpu);
         assert_eq!((st.stats_on(0), from(&st, Island::Memory)), (vec![], Some(Island::Memory)));
+    }
+    #[test]
+    fn shadows_can_wait_until_something_is_open() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let (pill, low, high) = (What::Island(Island::Pill), views::bar::PILL_H, views::bar::PILL_H + 40.0);
+        let all = |st: &State| [shaded(st, &pill, low), shaded(st, &pill, high), shaded(st, &What::Home, 300.0)];
+        assert_eq!(all(&st), [true; 3]);
+        st.cfg.look.shadows_open = true;
+        assert_eq!(all(&st), [false, true, true], "a pill at rest, one with a message, an open one");
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {

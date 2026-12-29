@@ -518,6 +518,8 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     bare: Cell<bool>,
+    /// Whether it throws a shadow, while it is not bare.
+    shaded: Cell<bool>,
     lifted: Cell<f32>,
     /// How much higher and rounder it is under the lens.
     swells: Cell<(f32, f32)>,
@@ -657,6 +659,7 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             bare: Cell::new(false),
+            shaded: Cell::new(true),
             lifted: Cell::new(0.0),
             swells: Cell::new((0.0, 0.0)),
             swollen: RefCell::new(Moving::new(0.0)),
@@ -1149,8 +1152,16 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
-        let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
-        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
+        let parts: [Visual; 3] = [self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
+        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))?;
+        fade(&self.shadow, None, if on || !self.shaded.get() { 0.0 } else { 1.0 }, time, Duration::ZERO)
+    }
+    /// Let its shadow come or go.
+    pub fn shade(&self, on: bool, time: Duration) -> Result<()> {
+        if self.shaded.replace(on) == on || self.bare.get() {
+            return Ok(());
+        }
+        fade(&self.shadow, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {

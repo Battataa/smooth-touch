@@ -366,6 +366,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.glass",
             "look.tint",
             "look.shadows",
+            "look.shadows_open",
             "look.corners",
             "look.border",
             "look.accent",
@@ -636,6 +637,7 @@ fn look(l: &mut List) {
         l.amount(tr("Shadows"), "", &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
         if cfg.look.shadows > 0.0 {
             l.slide("Shadow radius", "How far the shadow spreads and blurs", cfg.look.shadow_radius / 64.0, Slide::ShadowRadius);
+            l.toggle("Shadow only when expanded", "Pills on the bar have no shadow until you open them", cfg.look.shadows_open, |c| c.look.shadows_open ^= true);
         }
     }
     l.amount(tr("Round corners"), "", &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);

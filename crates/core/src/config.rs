@@ -490,6 +490,8 @@ pub struct Look {
     pub glass_border: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
+    /// The islands of the bar throw one only while they are open.
+    pub shadows_open: bool,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
     pub corners: f32,
     pub border: Border,
@@ -1166,6 +1168,7 @@ impl Default for Look {
             glass_splay: 40.0,
             glass_border: 6.0,
             shadows: 100.0,
+            shadows_open: false,
             corners: 100.0,
             border: Border::Normal,
             accent: "#413eff".into(),
