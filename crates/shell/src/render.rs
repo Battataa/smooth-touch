@@ -616,10 +616,12 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    // A panel of the island with the time, with the buttons it keeps.
+    let row = list.first().is_some_and(|x| !st.cfg.bar.floating_panels && crate::overlay::panel_owner(x) == Some(Island::Status));
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
-            let s = views::size(st, sh, ctx, x);
+            let s = if row { views::grown(st, sh, ctx, Island::Status, x) } else { views::size(st, sh, ctx, x) };
             (s.0 + 80.0, s.1 + 80.0)
         }
     };
@@ -642,7 +644,18 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+                if !row {
+                    view(p, st, ctx, x, r);
+                    return;
+                }
+                let strip = layout::strip(r, st.cfg.bar.edge).offset(r.x, r.y);
+                view(p, st, ctx, x, rect(r.x, r.y, r.w, strip.y - r.y));
+                let whole = views::bar::size(st, sh, ctx, Island::Status).0;
+                let at = rect(r.x + ((r.w - whole) / 2.0).round(), strip.y, whole, strip.h);
+                p.inner(at, |p| views::bar::capsule(&mut Ui::new(p, st, ctx)));
+                for (i, b) in views::bar::buttons(st, sh, ctx).iter().enumerate() {
+                    p.inner(rect(at.x + b.x, at.y, b.w, at.h), |p| views::bar::button(&mut Ui::new(p, st, ctx), x, i));
+                }
             }
         }
     })?;

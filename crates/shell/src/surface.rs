@@ -406,7 +406,7 @@ impl Page {
                 Some(part) => views::draw_still(&mut ui, part, w),
                 None => {
                     if let Some(r) = self.row {
-                        ui.p.room = if r.y > 0.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.h, at.w, at.h - r.h) };
+                        ui.p.room = if r.y > at.h / 2.0 { rect(0.0, 0.0, at.w, r.y) } else { rect(0.0, r.bottom(), at.w, at.h - r.bottom()) };
                     }
                     views::draw(&mut ui, w)
                 }
@@ -476,24 +476,33 @@ impl Page {
             s.remove(glass);
         }
         let strip = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
-        let buttons = if matches!(parts[..], [Still::Button(_), ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx) } else { vec![] };
+        let buttons = if matches!(parts[..], [Still::Row, ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx) } else { vec![] };
         for (i, part) in parts.iter().enumerate() {
             if self.still.len() == i {
                 self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
             }
             let s = &mut self.still[i];
             let mut place = strip;
-            if let Some(b) = buttons.get(i) {
+            let spot = match part {
+                Still::Row => Some(None),
+                Still::Button(n) => buttons.get(*n).map(Some),
+                Still::Field => None,
+            };
+            if let Some(b) = spot {
                 // As wide as the island is without a panel, and the room it has beyond that.
                 let all = px(at, k).w;
                 let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, Island::Status).0 * k).round() } else { all };
-                let (more, part) = ((all - whole).max(0.0), views::bar::spread(i, buttons.len()));
+                let more = (all - whole).max(0.0);
                 // It ends on a whole pixel.
-                let along = if more > 0.0 { (more * part).round() / more } else { part };
-                let x = (b.x * k).round();
-                place = rect((x + more * along) / k, strip.y, b.w, strip.h);
+                let along = if more > 0.0 { (more * 0.5).round() / more } else { 0.5 };
+                let (x, w) = b.map_or((0.0, whole / k), |b| ((b.x * k).round(), b.w));
+                place = rect((x + more * along) / k, strip.y, w, strip.h);
                 if s.moor.replace((x, whole, along)) != Some((x, whole, along)) {
                     s.tie(glass)?;
+                    if b.is_none() {
+                        // The island itself has nothing behind its buttons.
+                        glass.show_from(&s.chrome.visual, views::bar::H * k * 1.5, views::bar::H * k * 4.0)?;
+                    }
                 }
             }
             s.at = (place.x, place.y);
@@ -509,7 +518,7 @@ impl Page {
     fn tie(&self, glass: &Glass) -> Result<()> {
         let (w, h) = (self.size.w, self.size.h);
         [&self.root, &self.above].into_iter().try_for_each(|v| match self.moor {
-            Some((x, whole, along)) => glass.moor(v, (w, h), x, whole, along),
+            Some((x, whole, along)) => glass.moor(v, (w, h), x, whole, along, (views::bar::LIFT * h / views::bar::H).round()),
             None => glass.pin(v, w, h, &self.slide),
         })
     }
@@ -1160,7 +1169,7 @@ impl Surface {
             }
             let still = views::still(cx.st, &cx.gfx.shared, cx.ctx, what, self.row.is_some());
             let same = self.page.still.first().and_then(|s| s.part) == still.first().copied();
-            let kept = if same && (!other || matches!(still[..], [Still::Button(_), ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
+            let kept = if same && (!other || matches!(still[..], [Still::Row, ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
             let stays = !kept.is_empty();
             next.still = kept;
             next.paint(cx, &self.glass, what, r, false)?;

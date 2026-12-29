@@ -81,7 +81,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 
 /// The strip of a panel at `r` in which the buttons of its island stay.
 pub fn strip(r: Rect, edge: Edge) -> Rect {
-    rect(0.0, if edge == Edge::Bottom { r.h - bar::H } else { 0.0 }, r.w, bar::H)
+    rect(0.0, if edge == Edge::Bottom { r.h - bar::H - bar::LIFT } else { bar::LIFT }, r.w, bar::H)
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -141,13 +141,13 @@ mod tests {
                     let size = crate::views::grown(&st, &sh, ctx, Island::Status, &what);
                     let r = status(islands(&st, &sh, &mut ctx, Some((Island::Status, size))));
                     let row = strip(r, edge);
-                    assert_eq!((r.y + row.y, row.w, row.h), (was.y, r.w, was.h), "{what:?} {edge:?} {before}");
-                    // From end to end, as far from both as before.
+                    let up = if edge == Edge::Bottom { -bar::LIFT } else { bar::LIFT };
+                    assert_eq!((r.y + row.y, row.w, row.h), (was.y + up, r.w, was.h), "{what:?} {edge:?} {before}");
+                    // Together in the middle, as far from both ends.
                     let all = bar::buttons(&st, &sh, ctx);
-                    let x = |i: usize| all[i].x + (r.w - was.w) * bar::spread(i, all.len());
+                    let x = |i: usize| all[i].x + (r.w - was.w) / 2.0;
                     let last = all.len() - 1;
-                    assert_eq!(x(0), all[0].x);
-                    assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0);
+                    assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0 && x(0) >= bar::LIFT);
                     assert!((0..last).all(|i| x(i) + all[i].w <= x(i + 1)));
                 }
             }

@@ -151,9 +151,12 @@ pub fn buttons(st: &State, sh: &Shared, ctx: Ctx) -> Vec<Part> {
     island(&mut f, st, ctx, Island::Status);
     f.parts
 }
-/// The part of any further room that is left of button `i` out of `n`: they spread over all of it, from end to end.
-pub fn spread(i: usize, n: usize) -> f32 {
-    i as f32 / (n.max(2) - 1) as f32
+/// How far the buttons are from the edge of the panel, in a capsule of their own.
+pub const LIFT: f32 = 6.0;
+/// What lies behind the buttons while the island is a panel.
+pub fn capsule(ui: &mut Ui) {
+    let a = ui.p.area();
+    ui.p.fill(a, a.h / 2.0, ui.c.card);
 }
 /// Only one of them, in an area of its own.
 pub fn button(ui: &mut Ui, open: &What, i: usize) {
@@ -433,7 +436,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     draw(f);
                     let w = f.x - from + 18.0;
                     (f.ui, f.x) = (ui, from);
-                    f.add(0.0, |ui, _| ui.p.fill(rect(from, EDGE, w, H - EDGE * 2.0), 16.0, c.glow));
+                    f.add(0.0, |ui, _| {
+                        let r = rect(from, EDGE, w, H - EDGE * 2.0);
+                        ui.p.fill(r, 16.0, c.glow);
+                        ui.p.stroke(r, 16.0, 2.0, c.accent);
+                    });
                 }
                 // The clickable area goes under what is drawn, so reserve it first.
                 f.gap(9.0);

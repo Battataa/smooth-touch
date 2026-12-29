@@ -274,13 +274,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub enum Still {
     /// The search. `draw` leaves room for it.
     Field,
-    /// One of the buttons of an island, also while that is a panel. It gets the room beside them.
+    /// What the buttons of an island lie on while that is a panel.
+    Row,
+    /// One of the buttons of an island, also while that is a panel.
     Button(usize),
 }
 /// `row`: whether the panel has the buttons of its island.
 pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
     match w {
-        _ if row || *w == What::Island(Island::Status) => (0..bar::buttons(st, sh, ctx).len()).map(Still::Button).collect(),
+        _ if row || *w == What::Island(Island::Status) => std::iter::once(Still::Row).chain((0..bar::buttons(st, sh, ctx).len()).map(Still::Button)).collect(),
         What::Start => vec![Still::Field],
         _ => vec![],
     }
@@ -288,6 +290,7 @@ pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Stil
 pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
     match s {
         Still::Field => start::field(ui),
+        Still::Row => bar::capsule(ui),
         Still::Button(i) => bar::button(ui, w, i),
     }
 }
@@ -311,7 +314,7 @@ pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f3
         return size(st, sh, ctx, w);
     }
     let (s, row) = (size(st, sh, Ctx { h: ctx.h - bar::H, ..ctx }, w), bar::size(st, sh, ctx, i));
-    (s.0.max(row.0), s.1 + row.1)
+    (s.0.max(row.0 + bar::LIFT * 2.0), s.1 + row.1 + bar::LIFT)
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
