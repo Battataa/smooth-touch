@@ -1181,13 +1181,22 @@ impl Default for Look {
         }
     }
 }
+/// The tint that suits Liquid Glass.
+const LIQUID_TINT: f32 = 0.95;
 impl Look {
     /// Switch Liquid Glass on. It looks best with a tint of its own, but one that somebody chose stays.
     pub fn enable_liquid(&mut self) {
         self.material = Material::Glass;
         if self.tint == Look::default().tint {
-            self.tint = 0.95;
+            self.tint = LIQUID_TINT;
         }
+    }
+    /// Liquid Glass the way it comes, with its tint. Everything else about the look stays.
+    pub fn reset_liquid(&mut self) {
+        let d = Look::default();
+        self.tint = LIQUID_TINT;
+        (self.glass_refraction, self.glass_depth, self.glass_dispersion, self.glass_frost) = (d.glass_refraction, d.glass_depth, d.glass_dispersion, d.glass_frost);
+        (self.glass_light_angle, self.glass_light_intensity, self.glass_splay, self.glass_border) = (d.glass_light_angle, d.glass_light_intensity, d.glass_splay, d.glass_border);
     }
 }
 impl Default for Bar {
@@ -1909,6 +1918,25 @@ mod tests {
         let mut l = Look { tint: 0.4, ..Default::default() };
         l.enable_liquid();
         assert_eq!(l.tint, 0.4);
+    }
+    #[test]
+    fn liquid_glass_goes_back_to_how_it_comes() {
+        let mut fresh = Look { accent: "#123456".into(), corners: 40.0, ..Default::default() };
+        fresh.enable_liquid();
+        let mut l = Look {
+            tint: 0.4,
+            glass_refraction: 1.0,
+            glass_depth: 5.0,
+            glass_dispersion: 2.0,
+            glass_frost: 3.0,
+            glass_light_angle: 4.0,
+            glass_light_intensity: 5.0,
+            glass_splay: 6.0,
+            glass_border: 7.0,
+            ..fresh.clone()
+        };
+        l.reset_liquid();
+        assert_eq!(l, fresh, "and nothing else changes");
     }
     #[test]
     fn one_bad_value_costs_one_value() {

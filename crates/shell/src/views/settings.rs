@@ -628,6 +628,7 @@ fn look(l: &mut List) {
                 ] {
                     l.slide(title, sub, value, slide);
                 }
+                l.button("Reset Liquid Glass", "These options and the tint go back to their defaults", tr("Reset"), Act::Set(Rc::new(|c| c.look.reset_liquid())));
             }
         } else if cfg.look.glass != Glass::Solid {
             l.slide("Blur", "Backdrop diffusion radius (0 disables blur)", cfg.look.blur as f32 / 24.0, Slide::Blur);
