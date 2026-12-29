@@ -671,6 +671,8 @@ pub struct State {
     pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
     /// The game that is being moved to another place, and where in the panel it was picked up.
     pub lifted: Option<(String, f32, f32)>,
+    /// The place among the others that it would take.
+    pub lifted_to: Option<usize>,
 
     // The interface itself.
     pub tab: Tab,
@@ -849,6 +851,7 @@ impl State {
             steam_status: None,
             playing: vec![],
             lifted: None,
+            lifted_to: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,

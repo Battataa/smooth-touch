@@ -294,9 +294,16 @@ pub fn body(ui: &mut Ui) {
         let line = rect(EDGE, low, cols as f32 * (TILE.0 + GAP) - GAP, TITLE - 8.0);
         ui.text(tr("Recently played"), line, 12.5, 600, ui.c.dim);
     }
+    let place = |n: usize| rect(EDGE + (n % cols) as f32 * (TILE.0 + GAP), EDGE + (n / cols) as f32 * (TILE.1 + GAP), TILE.0, TILE.1);
+    let from = st.lifted.as_ref().and_then(|l| all.iter().position(|g| g.id == l.0));
+    if let Some((from, to)) = from.zip(st.lifted_to) {
+        // It comes before the one there, or after it when it moves on.
+        let r = place(to);
+        let x = if to < from { r.x - GAP / 2.0 } else { r.right() + GAP / 2.0 };
+        ui.out.ring = Some((rect(x - 2.0, r.y + 6.0, 4.0, r.h - 12.0), 2.0));
+    }
     for (n, g) in all.into_iter().enumerate() {
-        let r = rect(EDGE + (n % cols) as f32 * (TILE.0 + GAP), EDGE + (n / cols) as f32 * (TILE.1 + GAP), TILE.0, TILE.1);
-        tile(ui, g, r);
+        tile(ui, g, place(n));
     }
     for (n, g) in last.into_iter().enumerate() {
         let r = rect(EDGE + n as f32 * (TILE.0 + GAP), low + TITLE, TILE.0, WIDE);

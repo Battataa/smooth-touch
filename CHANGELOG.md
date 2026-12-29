@@ -7,8 +7,8 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Better
 
-- Moving games in the Steam panel is calmer: the others make room where you stop, not for every game you pass, and none flies across
-  the panel to another row.
+- Moving games in the Steam panel is calmer: the others stay where they are, a line shows where the game will go, and they make room
+  once when you let go. None flies across the panel to another row.
 
 ## 0.6.1-light.6
 

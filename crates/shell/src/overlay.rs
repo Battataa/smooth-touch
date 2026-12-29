@@ -2019,6 +2019,11 @@ mod tests {
         o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
         let before = tiles(&mut o);
         assert!(before.len() >= 14 && !before.contains_key("0"), "{}", before.len());
+        // Where it would go is only shown.
+        st.lifted_to = Some(9);
+        o.refresh(&st, motion, &shown, crate::views::topic::STEAM).unwrap();
+        assert!(tiles(&mut o) == before, "the others stay where they are");
+        st.lifted_to = None;
         let mut times = vec![];
         for to in 1..5 {
             smooth_core::layout::move_item(&mut st.cfg.steam.order, to - 1, to);
