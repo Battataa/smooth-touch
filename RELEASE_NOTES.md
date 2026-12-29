@@ -1,4 +1,4 @@
-# Smooth Light 0.6.1-light.7 (beta)
+# Smooth Light 0.6.1-light.8 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -17,6 +17,56 @@ at much less cost.
 - [SinghZoren](https://github.com/SinghZoren): logos and rings for the AI limits
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
+
+## New in 0.6.1-light.8
+
+**Music and lyrics**
+
+- Lyrics show line by line in the pill, and all of them in Home, where a click jumps to a line. If you had them on, they stay on.
+- With Spotify's DJ, songs that are cut short get their lyrics too. This is new: if the words run ahead or behind, please say so.
+- When the lyrics site does not answer, Smooth asks again after a few seconds instead of a minute.
+- The player shows its own volume, and it is there as soon as the panel opens.
+- The pill can show how far the song is with a thin line, and leave out players you choose.
+
+**Liquid Glass**
+
+- *Reset Liquid Glass* puts its sliders and the tint back to the defaults. It is under *Liquid Glass options*, once Liquid Glass is on.
+
+**From the original Smooth**, with everything new by fursonek and contributors up to 29 December 2026, except what is listed further down
+
+- **Start**: drag pinned apps into order and make folders, see all apps as a list, choose its size and where it opens.
+- **The pill**: choose what it shows at rest. It can show Caps Lock, brightness and finished downloads.
+- **The bar**: what an app offers in its menu, badges, a recycle bin, an island for virtual desktops, and use with a finger.
+- **Notifications**: a card in a corner, reminders before events, and quiet while your screen is shared.
+- **More**: seven days of weather, a calendar behind the clock, a stopwatch, copying the text in a picture, and QR codes for links.
+- **Settings**: any page, or all of them, can be put back. New sliders for shadows and corners, and contrast themes are followed.
+
+**Fixed**
+
+- A timer goes on after a restart of Smooth or Windows.
+- File dialogs no longer leave an empty icon on the bar.
+- Store games in full screen are on the bar, and Alt+Tab gets out of them.
+- A second click on the button that opened Start or a panel closes it.
+
+**Different from before**
+
+- Your settings are taken over. Three are gone: the fixed width of the pill with lyrics, the shuffle and repeat buttons on the music card
+  (they are still in the pill when you point at it, if there is room), and *Open Start above the logo*, which is now *Where Start opens*.
+- This edition keeps its own stats pill, graphics card panel and animations. So these parts of the original are not in it: *End task* in
+  the lists of programs, choosing a drive or a network adapter, and its correction of the processor load before Windows 11 24H2.
+
+## Getting this version
+
+**From light.4 or older you have to do it by hand once**, because those versions never look for new ones: quit Smooth, put the new
+`smooth.exe` in place of the old one and start it. If you used `--install`, run `smooth.exe --install` again with
+the new file.
+
+**From light.5 on it updates itself.** The pill tells you when there is a new version of this edition, and one click brings it. Nothing is
+installed without that click. To switch it off: *Settings* → *About* → *Look for new versions*.
+
+![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
+
+*Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
 
 ## New in 0.6.1-light.7
 
@@ -47,19 +97,6 @@ at much less cost.
   changed.
 - If light.6 did change yours, you can still go back: *Settings* → *Privacy* → *Settings from a file* → *Load…*, and choose
   `config-before-light-6.toml` in `%LOCALAPPDATA%\Smooth`.
-
-## Getting this version
-
-**From light.4 or older you have to do it by hand once**, because those versions never look for new ones: quit Smooth, put the new
-`smooth.exe` in place of the old one and start it. If you used `--install`, run `smooth.exe --install` again with
-the new file.
-
-**From light.5 on it updates itself.** The pill tells you when there is a new version of this edition, and one click brings it. Nothing is
-installed without that click. To switch it off: *Settings* → *About* → *Look for new versions*.
-
-![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
-
-*Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
 
 ## New in 0.6.1-light.6
 
@@ -130,7 +167,6 @@ What light.4 already had, compared with 123gg456atonix's v0.6.0-fork.2. New in 0
 - Choose what stands beside the song: the sound wave, the buttons, or the buttons with a progress bar.
 - Drag the playback bar in the pill or in quick settings, or turn the mouse wheel on it for five seconds at a time.
 - A music player in quick settings (Win+A), with a button to switch between players. Off at first: *Music* → *Player in quick settings*.
-- Lyrics keep the pill at one width, which you can set.
 
 **Notifications, panels and settings**
 - Notifications at the top of the screen, in glass, with a countdown ring and stacking. You choose their size, speed and screen.
@@ -199,8 +235,8 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 
 - Needs Windows 11 on x64. Tried on build 26300 only, with one AMD graphics card and one screen.
 - Memory is usually around 250 MB. It can jump for a moment when a lot is happening, and comes back down by itself.
-- This version brings together three editions, so it is a big step. If something is wrong, light.4 is still there to go back to.
-- Updating by itself is new and has been tried only up to the download. If it does not work for you, please say so.
+- This version takes in a lot from the original, so it is a big step. If something is wrong, light.7 is still there to go back to.
+- Updating by itself was tried from light.6 to light.7 on one PC. If it does not work for you, please say so.
 - The T3 Code chat was tried with sample data only, not with a real conversation.
 - Windows shows its own notification pop-ups too, until you turn on *Do not disturb* in Windows.
 - Some of the new settings are in English only.

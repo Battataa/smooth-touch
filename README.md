@@ -311,7 +311,7 @@ The film and the banner above are code too: see [`film`](film).
 | **Capture & visibility** | — | `Glass + Live` uses region-based **Windows Magnification API** (`MW_FILTERMODE_EXCLUDE`) capture, dirty-rect D3D11 patching, adaptive pacing, and magnifier reuse (adapted from **[RuslanAdyghe/smooth-light](https://github.com/RuslanAdyghe/smooth-light)**) — cutting GPU usage **24×** (`19.55% → 0.81%`) and CPU **10×** (`33.08% → 3.32%` of one core) while keeping Smooth visible in screenshots; see [PERFORMANCE.md](PERFORMANCE.md) |
 | **Shadow & branding** | Fixed shadow, built-in 4-drop mark | Toggle backdrop shadow, adjust **Shadow radius** (`0–64`) and **Shadow opacity** (`0.0–1.0`); upload a **Custom Smooth logo** (`look.logo`) for Start, Welcome, and Settings |
 | **App press animations** | Single default animation | Choose **Bubbly**, **macOS**, or **Windows** press animation style (`look.press`) |
-| **Local Spotify integration** | Generic SMTC controls | Spotify detection, **Prefer Spotify** toggle (`home.prefer_spotify`), Spotify green fallback accent, **Shuffle** & **Repeat** (`Off` / `All` / `One`), synced LRCLIB lyrics (`home.lyrics`, off by default) |
+| **Local Spotify integration** | Generic SMTC controls | Spotify detection, **Prefer Spotify** toggle (`home.prefer_spotify`), Spotify green fallback accent, **Shuffle** & **Repeat** (`Off` / `All` / `One`), synced LRCLIB lyrics (`pill.lyrics`, off by default) |
 | **Wallpaper Engine** | Windows wallpapers only | `All` / `Wallpaper Engine` / `Windows` tabs (engine-only when running), Active/Recent badges from `config.json` (assets filtered out), CLI switching, **Pause/Play** + **Open Wallpaper Engine** footer, toggle under *Settings → Islands* (`bar.wallpaper_engine`) |
 | **Device batteries** | — | Dedicated toggleable **Device batteries** island (`Island::Batteries`) & popover panel (**PR #808**): BatteryHub snapshot/CLI support, identity-matched Windows Bluetooth readings, 30 s refresh, read-only accessibility spots, symmetrically centered icon/label alignment, single toggle under *Settings → Islands* |
 | **System tools (`Win+X`)** | Power menu only | **`Win+X`** (press again to dismiss) and right-click Start open Smooth's system tools menu (**PR #1091**): Installed apps, Power settings, Event Viewer, System, Device Manager, Network settings, Disk/Computer Management, Terminal / Terminal (Admin) with PowerShell fallback, Task Manager, Windows settings, File Explorer, Search, Run, Power, and Show desktop; adaptive row height for small screens |
@@ -333,7 +333,7 @@ The changes of [Smooth Light](https://github.com/RuslanAdyghe/smooth-liquid-glas
 - **Notifications at the top of the screen**, with a countdown ring and stacking.
 - **New animations** for islands and panels, the search at the bottom of Start, and a choice of islands for each screen.
 - **T3 Code chat** in the panel of the AI limits, with dictation and pictures of the screen.
-- **Music**: a choice of what stands beside the song, a playback bar that can be dragged, a player in quick settings, and lyrics in a pill of one width.
+- **Music**: a choice of what stands beside the song, a playback bar that can be dragged, a player in quick settings, and lyrics line by line in the pill.
 - **Settings in groups**, speeds in MB/s or Mbps, and a button to close windows in Alt+Tab.
 
 ![Settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
