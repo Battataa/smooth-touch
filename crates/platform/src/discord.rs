@@ -20,6 +20,8 @@ const SERVER: &str = "rail-guild";
 const CHANNEL: &str = "sidebar-channel";
 const CALL: &str = "rtc-channel";
 const LEAVE: &str = "rtc-disconnect";
+/// When pictures of the servers are taken once the window comes up, in milliseconds.
+const AFTER: [u64; 3] = [0, 1500, 6000];
 
 pub enum Cmd {
     /// How things are. Without `all` only the voice buttons, which is much less work for Discord.
@@ -61,6 +63,8 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
         // When pictures were taken, and of whom there is a good one.
         let mut taken: Option<Instant> = None;
         let mut good: HashSet<String> = HashSet::new();
+        // When its window came to be seen, and how many pictures were taken since.
+        let mut shown: Option<(Instant, usize)> = None;
         while let Ok(mut c) = rx.recv() {
             // An older question is not worth an answer, but what was pressed is always done.
             while let Cmd::Look { all } = c {
@@ -76,13 +80,13 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
             let Some(ui) = &asker else { continue };
             let Some(window) = window() else {
                 known = None;
-                (voice, pressed) = (Voice::default(), None);
+                (voice, pressed, shown) = (Voice::default(), None, None);
                 last = Look::default();
                 post(Answer::Look(last.clone()));
                 continue;
             };
             if known.as_ref().is_some_and(|k| k.window != window) {
-                known = None;
+                (known, shown) = (None, None);
             }
             // Discord begins to tell what is in its window only once somebody has asked.
             if known.is_none() {
@@ -129,8 +133,19 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                 (last.muted, last.deaf) = voice.now().unzip();
             }
             post(Answer::Look(last.clone()));
+            if unsafe { IsIconic(window).as_bool() || !IsWindowVisible(window).as_bool() } {
+                shown = None;
+                continue;
+            }
+            // At once when it comes up, and again for what it had still to load.
+            let (since, n) = shown.get_or_insert((Instant::now(), 0));
+            let first = AFTER.get(*n).is_some_and(|ms| since.elapsed() >= Duration::from_millis(*ms));
+            if first {
+                *n += 1;
+            }
             let missing = last.servers.iter().any(|s| !good.contains(&s.name));
-            if all && taken.is_none_or(|t| t.elapsed() > Duration::from_secs(if missing { 10 } else { 300 })) {
+            let again = all && taken.is_none_or(|t| t.elapsed() > Duration::from_secs(if missing { 10 } else { 300 }));
+            if first || again {
                 taken = Some(Instant::now());
                 let v = pictures(ui, window, &mut good).unwrap_or_default();
                 if !v.is_empty() {
