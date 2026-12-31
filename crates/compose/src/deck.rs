@@ -6,7 +6,8 @@ use crate::thumbs::shared;
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -63,36 +64,91 @@ fn size_of(win: HWND, source: HWND) -> Result<SIZE> {
 /// The room the cards stand in, seen from `distance` in front of `centre`.
 pub struct Deck {
     pub visual: ContainerVisual,
-    /// The windows of the cards, from the one at the very back.
-    order: RefCell<Vec<isize>>,
+    cards: HashMap<isize, (Card, isize)>,
+    /// They change ends, and fade where they were.
+    left: Vec<(isize, Card, Instant)>,
+    /// From the one at the very back.
+    order: Vec<isize>,
+    /// How many have left, for a name of their own.
+    count: isize,
 }
 impl Deck {
     pub fn new(gfx: &Gfx, centre: (f32, f32), distance: f32) -> Result<Deck> {
         let visual = gfx.compositor.CreateContainerVisual()?;
         let far = Matrix4x4 { M34: -1.0 / distance, ..Matrix4x4::translation(0.0, 0.0, 0.0) };
         visual.SetTransformMatrix(Matrix4x4::translation(-centre.0, -centre.1, 0.0) * far * Matrix4x4::translation(centre.0, centre.1, 0.0))?;
-        Ok(Deck { visual, order: RefCell::default() })
+        Ok(Deck { visual, cards: HashMap::new(), left: vec![], order: vec![], count: 0 })
     }
-    /// What is nearer lies above. Cards change their order while they pass each other, not when they set out: the edge of the
-    /// next one is hidden behind the chosen one, and would be seen on top of it at once. Says whether some still move.
-    pub fn sort<'a>(&self, cards: impl Iterator<Item = (isize, &'a Card)>, now: Instant) -> Result<bool> {
-        let cards: Vec<_> = cards.collect();
-        let mut order = self.order.borrow_mut();
-        let want = by_depth(&order, cards.iter().map(|(id, c)| (*id, c.way.get().at(now).0)).collect());
-        let same = order.iter().zip(&want).take_while(|(a, b)| a == b).count();
-        for id in &want[same..] {
-            let Some((_, c)) = cards.iter().find(|c| c.0 == *id) else { continue };
-            self.remove(c);
-            self.visual.Children()?.InsertAtTop(&c.visual)?;
-        }
-        *order = want;
-        Ok(cards.iter().any(|(_, c)| c.way.get().moves(now)))
-    }
-    pub fn remove(&self, c: &Card) {
+    fn remove(&self, c: &Card) {
         if c.visual.Parent().is_ok() {
             let _ = self.visual.Children().and_then(|k| k.Remove(&c.visual));
         }
     }
+    /// The windows and how many places they are to the right of the chosen one. The cards go there; those that come along
+    /// start one place further out.
+    pub fn show(&mut self, list: &[(isize, isize)], pose: impl Fn(isize) -> Pose, mut make: impl FnMut(isize) -> Result<Card>, on: Option<Spring>, time: Duration) -> Result<()> {
+        let now = Instant::now();
+        let new = self.cards.is_empty();
+        let gone: Vec<isize> = self.cards.keys().filter(|w| !list.iter().any(|c| c.0 == **w)).copied().collect();
+        for w in gone {
+            let (c, _) = self.cards.remove(&w).unwrap();
+            self.remove(&c);
+        }
+        let by = list.iter().find(|c| c.1 == 0).and_then(|c| self.cards.get(&c.0)).map_or(0, |c| c.1);
+        for &(win, away) in list {
+            if self.cards.get(&win).is_some_and(|c| changes_ends(c.1, away, by)) {
+                let (c, was) = self.cards.remove(&win).unwrap();
+                if let Some(s) = on {
+                    c.go(None, Pose { alpha: 0.0, ..pose(was - by.signum()) }, on)?;
+                    c.mark(false, time)?;
+                    self.count += 1;
+                    let id = isize::MIN + self.count;
+                    if let Some(o) = self.order.iter_mut().find(|o| **o == win) {
+                        *o = id;
+                    }
+                    self.left.push((id, c, now + Duration::from_secs_f32(s.settle(0.01))));
+                } else {
+                    self.remove(&c);
+                }
+            }
+            let first = !self.cards.contains_key(&win);
+            if first {
+                let card = make(win)?;
+                self.cards.insert(win, (card, away));
+            }
+            let c = self.cards.get_mut(&win).unwrap();
+            c.1 = away;
+            let from = (first && !new).then(|| Pose { alpha: 0.0, ..pose(away + away.signum()) });
+            c.0.go(from, pose(away), on.filter(|_| !(first && new)))?;
+            c.0.mark(away == 0, time)?;
+        }
+        self.tick(now).map(|_| ())
+    }
+    /// What is nearer lies above. Cards change their order while they pass each other, not when they set out: the edge of the
+    /// next one is hidden behind the chosen one, and would be seen on top of it at once. Says whether some still move.
+    pub fn tick(&mut self, now: Instant) -> Result<bool> {
+        let (stay, over): (Vec<_>, Vec<_>) = std::mem::take(&mut self.left).into_iter().partition(|c| now < c.2);
+        self.left = stay;
+        for c in over {
+            self.remove(&c.1);
+        }
+        let cards: HashMap<isize, &Card> = self.cards.iter().map(|(id, c)| (*id, &c.0)).chain(self.left.iter().map(|c| (c.0, &c.1))).collect();
+        let want = by_depth(&self.order, cards.iter().map(|(id, c)| (*id, c.way.get().at(now).0)).collect());
+        let same = self.order.iter().zip(&want).take_while(|(a, b)| a == b).count();
+        for id in &want[same..] {
+            self.remove(cards[id]);
+            self.visual.Children()?.InsertAtTop(&cards[id].visual)?;
+        }
+        let moving = !self.left.is_empty() || cards.values().any(|c| c.way.get().moves(now));
+        self.order = want;
+        Ok(moving)
+    }
+}
+
+/// All cards go the same way by as many places. In a ring the outermost one comes in again at the other end, and must not
+/// fly there through all the others.
+fn changes_ends(was: isize, is: isize, by: isize) -> bool {
+    is != was - by && was.signum() * is.signum() < 0
 }
 
 /// From the back to the front. Those equally deep stay as they are.
@@ -180,17 +236,20 @@ impl Card {
         kids.InsertAtTop(&outline.visual)?;
         Ok(Card { visual, shade, outline, fills, radius, back, size, way: Cell::new(Way { from: (0.0, 0.0), to: 0.0, since: Instant::now(), on: None }), _live: live })
     }
-    /// At once without a spring.
-    pub fn go(&self, p: Pose, on: Option<Spring>) -> Result<()> {
-        let to = |name, v| go(&self.visual, name, None, v, on, Duration::ZERO);
-        to(h!("Offset.X"), p.at.0 - self.size.0 / 2.0)?;
-        to(h!("Offset.Y"), p.at.1 - self.size.1 / 2.0)?;
-        to(h!("Offset.Z"), p.z)?;
+    /// At once without a spring. One that was not seen yet has to be told where it comes `from`: the compositor knows nothing
+    /// of a place it was given just now, and would let it set out from the corner.
+    pub fn go(&self, from: Option<Pose>, p: Pose, on: Option<Spring>) -> Result<()> {
+        let to = |name, get: fn(&Pose) -> f32, less: f32| go(&self.visual, name, from.map(|f| get(&f) - less), get(&p) - less, on, Duration::ZERO);
+        to(h!("Offset.X"), |p| p.at.0, self.size.0 / 2.0)?;
+        to(h!("Offset.Y"), |p| p.at.1, self.size.1 / 2.0)?;
+        to(h!("Offset.Z"), |p| p.z, 0.0)?;
         let now = Instant::now();
-        self.way.set(Way { from: self.way.get().at(now), to: p.z, since: now, on });
-        to(h!("RotationAngleInDegrees"), p.turn)?;
-        to(h!("Opacity"), p.alpha)?;
-        go(&self.shade, h!("Opacity"), None, p.shade, on, Duration::ZERO)
+        self.way.set(Way { from: from.map_or_else(|| self.way.get().at(now), |f| (f.z, 0.0)), to: p.z, since: now, on });
+        to(h!("RotationAngleInDegrees"), |p| p.turn, 0.0)?;
+        // One that is on its way to the middle already must not be seen through.
+        let quick = on.map(|s| Spring::new(s.omega * 3.0, 1.0));
+        go(&self.visual, h!("Opacity"), from.map(|f| f.alpha), p.alpha, quick, Duration::ZERO)?;
+        go(&self.shade, h!("Opacity"), from.map(|f| f.shade), p.shade, on, Duration::ZERO)
     }
     pub fn mark(&self, on: bool, time: Duration) -> Result<()> {
         if on {
@@ -218,6 +277,15 @@ mod tests {
         assert_eq!((order(90), order(400)), (vec![1, 2], vec![1, 2]));
         assert!(new.moves(start) && !new.moves(start + Duration::from_secs(2)));
         assert_eq!(by_depth(&[3, 1, 2], vec![(1, 5.0), (2, 5.0), (3, 5.0)]), [3, 1, 2]);
+    }
+    #[test]
+    fn only_the_outermost_card_of_a_ring_changes_ends() {
+        // Five of them, one step on: each goes one place to the left.
+        let now = [0, 1, 2, -2, -1];
+        let next = [-1, 0, 1, 2, -2];
+        assert_eq!(now.iter().zip(next).map(|(a, b)| changes_ends(*a, b, 1)).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert!(!changes_ends(1, -2, 3), "all of them go that far");
+        assert!(!changes_ends(-1, -1, 1), "a window was closed");
     }
     #[test]
     fn our_compositor_takes_pictures_of_windows() {

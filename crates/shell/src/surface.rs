@@ -624,12 +624,6 @@ struct Fanned {
     deck: Deck,
     size: (f32, f32),
     at: (f32, f32),
-    cards: HashMap<isize, Card>,
-}
-impl Fanned {
-    fn sort(&self, now: Instant) -> Result<bool> {
-        self.deck.sort(self.cards.iter().map(|(id, c)| (*id, c)), now)
-    }
 }
 
 impl Page {
@@ -930,43 +924,28 @@ impl Page {
             let old = self.fan.take().unwrap();
             self.drop_part(&old.deck.visual);
         }
-        let new = self.fan.is_none();
-        if new {
+        if self.fan.is_none() {
             let deck = Deck::new(cx.gfx, at, fan::DISTANCE * size.0)?;
             self.root.Children()?.InsertAtTop(&deck.visual)?;
-            self.fan = Some(Fanned { deck, size, at, cards: HashMap::new() });
+            self.fan = Some(Fanned { deck, size, at });
         }
         let on = self.fan.as_mut().unwrap();
         let pose = |away: isize| {
             let p = fan::pose(away);
             Pose { at: (at.0 + p.x * size.0, at.1), z: p.z * size.0, turn: p.turn, shade: p.shade, alpha: p.alpha }
         };
-        let gone: Vec<isize> = on.cards.keys().filter(|w| !f.cards.iter().any(|c| c.win == **w)).copied().collect();
-        for w in gone {
-            on.deck.remove(&on.cards.remove(&w).unwrap());
-        }
-        let mut order: Vec<_> = f.cards.iter().collect();
-        order.sort_by_key(|c| std::cmp::Reverse(c.away.unsigned_abs()));
-        for c in order {
-            let first = !on.cards.contains_key(&c.win);
-            if first {
-                let card = Card::new(cx.gfx, cx.win, c.win, size, 12.0 * k, ((2.0 * k).round(), cx.st.pal.accent))?;
-                let (w, h) = f.size;
-                card.back.paint(w, h, k, |p| {
+        let list: Vec<_> = f.cards.iter().map(|c| (c.win, c.away)).collect();
+        let make = |win: isize| {
+            let card = Card::new(cx.gfx, cx.win, win, size, 12.0 * k, ((2.0 * k).round(), cx.st.pal.accent))?;
+            if let Some(c) = f.cards.iter().find(|c| c.win == win) {
+                card.back.paint(f.size.0, f.size.1, k, |p| {
                     p.fill(p.area(), 12.0, cx.st.pal.tint.1.alpha(1.0));
                     draw_sprite(p, &cx.st.pal, &c.icon, p.area().center(56.0, 56.0));
                 })?;
-                if !new {
-                    card.go(pose(c.away + c.away.signum()), None)?;
-                }
-                on.cards.insert(c.win, card);
             }
-            let card = &on.cards[&c.win];
-            card.go(pose(c.away), cx.motion.follow().filter(|_| !(first && new)))?;
-            card.mark(c.away == 0, cx.motion.content_in())?;
-        }
-        on.sort(Instant::now())?;
-        Ok(())
+            Ok(card)
+        };
+        on.deck.show(&list, pose, make, cx.motion.follow(), cx.motion.content_in())
     }
 
     fn parts(&mut self, cx: &Cx, soft: bool) -> Result<()> {
@@ -1987,7 +1966,7 @@ impl Surface {
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
         // Cards that pass each other change their order on the way.
-        let c = self.page.fan.as_ref().filter(|f| f.sort(now).unwrap_or(false)).map(|_| now + Duration::from_millis(4));
+        let c = self.page.fan.as_mut().is_some_and(|f| f.deck.tick(now).unwrap_or(false)).then(|| now + Duration::from_millis(4));
         self.old.iter().map(|o| o.until).chain(self.cut).chain(a).chain(b).chain(c).min()
     }
 }

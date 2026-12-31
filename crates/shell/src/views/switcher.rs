@@ -43,7 +43,7 @@ pub fn cards(st: &State) -> bool {
 const TITLE: f32 = 40.0;
 /// How large a card is, and how many are seen on each side of the chosen one.
 fn card(n: usize, ctx: Ctx) -> ((f32, f32), usize) {
-    let side = n.saturating_sub(1).clamp(1, fan::SIDE);
+    let side = fan::side(n);
     let w = ((ctx.w * 0.86 - 2.0 * PAD) / (2.0 * fan::edge(side).0)).min((ctx.h * 0.74 - 2.0 * PAD - TITLE) * 1.6).min(560.0);
     ((w.floor(), (w / 1.6).floor()), side)
 }
@@ -137,7 +137,7 @@ fn fanned(ui: &mut Ui, mut a: Rect) {
     let at = (a.cx(), a.y + size.1 / 2.0);
     let mut out = Fan { at, size, cards: vec![] };
     for (i, hwnd) in st.switch.iter().enumerate() {
-        let away = i as isize - st.selected as isize;
+        let away = fan::away(i, st.selected, st.switch.len());
         let title = st.wins.iter().find(|x| x.hwnd == *hwnd).map_or("", |w| w.title.as_str());
         // Every window has a place, seen or not: they are counted by them.
         let r = strip(away, at, size).unwrap_or(rect(at.0, at.1, 0.0, 0.0));
@@ -238,7 +238,7 @@ mod tests {
             }
         }
         let fan = out.fan.unwrap();
-        assert_eq!(fan.cards.iter().map(|c| c.away).collect::<Vec<_>>(), (-3..=5).collect::<Vec<_>>());
+        assert_eq!(fan.cards.iter().map(|c| c.away).collect::<Vec<_>>(), [-3, -2, -1, 0, 1, 2, 3, 4, 5, -5, -4], "the last ones are before the first");
         assert!(out.thumbs.is_empty());
         for (w, h) in [(1920.0, 1080.0), (1080.0, 1920.0), (1366.0, 768.0)] {
             for n in 1..30 {

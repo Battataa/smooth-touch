@@ -21,6 +21,24 @@ pub struct Pose {
     pub alpha: f32,
 }
 
+/// How many places the window `i` of `n` is to the right of the chosen one. They stand in a ring, so that going on from the
+/// last one to the first is a step like any other. Two would only change places in it.
+pub fn away(i: usize, chosen: usize, n: usize) -> isize {
+    if n < 3 {
+        return i as isize - chosen as isize;
+    }
+    let on = (i + n - chosen % n) % n;
+    if on > n / 2 {
+        on as isize - n as isize
+    } else {
+        on as isize
+    }
+}
+/// The most that stand on one side then.
+pub fn side(n: usize) -> usize {
+    (n / 2).clamp(1, SIDE)
+}
+
 /// The card that is so many places to the right of the chosen one.
 pub fn pose(away: isize) -> Pose {
     let n = away.unsigned_abs().min(SIDE + 1);
@@ -42,6 +60,19 @@ pub fn edge(n: usize) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_first_comes_after_the_last() {
+        let all = |chosen, n| (0..n).map(|i| away(i, chosen, n)).collect::<Vec<_>>();
+        assert_eq!((all(0, 5), all(4, 5)), (vec![0, 1, 2, -2, -1], vec![1, 2, -2, -1, 0]));
+        assert_eq!((all(0, 2), all(1, 2)), (vec![0, 1], vec![-1, 0]));
+        assert_eq!(all(1, 4), [-1, 0, 1, 2]);
+        for n in 3..20 {
+            for c in 0..n {
+                let (now, next) = (all(c, n), all((c + 1) % n, n));
+                assert_eq!(now.iter().zip(next).filter(|(a, b)| **a - 1 != *b).count(), 1, "one changes ends");
+            }
+        }
+    }
     #[test]
     fn both_sides_are_alike_and_every_card_shows_its_edge() {
         for n in 1..=SIDE as isize {
