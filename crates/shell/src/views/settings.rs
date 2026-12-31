@@ -429,6 +429,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.apps_on",
             "bar.floating_panels",
             "bar.hide",
+            "bar.music_stays",
             "bar.edge_glow",
             "bar.line",
             "bar.on_alert",
@@ -480,6 +481,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.previews",
             "bar.peek",
             "switcher.place",
+            "switcher.look",
             "switcher.by_click",
             "switcher.this_screen",
             "bar.swell",
@@ -812,6 +814,9 @@ fn bar(l: &mut List) {
     }
     hiding_note(l, cfg.bar.hide);
     if cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never) {
+        if cfg.pill.music {
+            l.toggle("Keep the pill while music plays", "The rest of the bar stays hidden", cfg.bar.music_stays, |c| c.bar.music_stays ^= true);
+        }
         l.toggle(tr("Glow at the screen edge"), "", cfg.bar.edge_glow, |c| c.bar.edge_glow ^= true);
         l.toggle(tr("Thin line while hidden"), tr("Shows where the bar comes out, and turns amber when a program wants you"), cfg.bar.line, |c| c.bar.line ^= true);
         l.toggle(tr("Come out when a program wants you"), tr("And stay until you have looked at it"), cfg.bar.on_alert, |c| c.bar.on_alert ^= true);
@@ -1046,6 +1051,7 @@ fn switcher(l: &mut List) {
         return;
     }
     l.section("Alt+Tab");
+    l.pick(tr("Look of Alt+Tab"), "", picks!(cfg.switcher.look, switcher.look; tr("Grid") => SwitcherLook::Grid, tr("3D cards") => SwitcherLook::Cards));
     l.pick(tr("Place on the screen"), "", picks!(cfg.switcher.place, switcher.place; tr("Middle") => SwitcherAt::Middle, tr("At the bar") => SwitcherAt::Bar));
     l.toggle(tr("Only windows of this screen"), tr("The one the pointer is on"), cfg.switcher.this_screen, |c| c.switcher.this_screen ^= true);
     l.toggle(tr("Choose only by click"), tr("Pointing at a window does not select it"), cfg.switcher.by_click, |c| c.switcher.by_click ^= true);

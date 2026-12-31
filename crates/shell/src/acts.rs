@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, liked, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -322,6 +322,16 @@ impl App {
             }
             Act::CloseWindow(h) => self.close_window(h),
 
+            Act::Media(media::Cmd::Like) => {
+                // One that is there already stays: on it, Spotify's button would open a menu.
+                if self.st.likes() == Some(false) {
+                    let title = self.st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+                    // Do not wait for Spotify. If it did not work, its answer takes it back.
+                    self.st.liked = Some((title.clone(), true));
+                    self.dirty |= topic::MEDIA;
+                    let _ = self.to.liked.send(liked::Cmd::Add(title));
+                }
+            }
             Act::Media(c) => {
                 match c {
                     media::Cmd::Toggle => {
@@ -1305,11 +1315,7 @@ impl App {
                 if let Some(url) = smooth_core::feeds::calendar(&from).or_else(|| smooth_core::feeds::calendar_file(&from)) {
                     clear(self);
                     self.set_field(None);
-                    self.set(|c| {
-                        if !c.feeds.calendars.contains(&url) {
-                            c.feeds.calendars.push(url)
-                        }
-                    });
+                    self.add_calendar(url);
                 } else if !from.is_empty() {
                     let path = from.contains('\\') || from.starts_with("file://") || (!from.contains("://") && from.contains('/'));
                     self.say(tr(if path { "There is no such file" } else { "Only addresses that start with https:// work" }), "");
@@ -1371,6 +1377,13 @@ impl App {
             }
         }
     }
+    fn add_calendar(&mut self, url: String) {
+        self.set(|c| {
+            if !c.feeds.calendars.contains(&url) {
+                c.feeds.calendars.push(url)
+            }
+        });
+    }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
         let Some(f) = self.st.field else { return };
@@ -1400,6 +1413,17 @@ impl App {
             Field::Github => {
                 let name = feeds::github_user(&t).to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            // Somebody who pastes an address and goes on does not know that it still wants Enter. It stood in the field as if it
+            // were kept, and was gone after the next start.
+            Field::Calendar => {
+                let from = t.trim_matches('"').trim();
+                let url = feeds::calendar(from).filter(|u| feeds::calendar_whole(u)).or_else(|| feeds::calendar_file(from));
+                if let Some(url) = url {
+                    self.st.drafts.insert(f, TextBox::default());
+                    self.dirty |= topic::EDIT;
+                    self.add_calendar(url);
+                }
             }
             _ => {}
         }

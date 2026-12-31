@@ -29,6 +29,8 @@ pub mod g {
     pub const NEXT: char = '\u{F8AD}';
     pub const SHUFFLE: char = '\u{E8B1}';
     pub const REPEAT: char = '\u{E8EE}';
+    pub const HEART: char = '\u{EB51}';
+    pub const HEART_FULL: char = '\u{EB52}';
     pub const REPEAT_ONE: char = '\u{E8ED}';
     pub const PREV: char = '\u{F8AC}';
     pub const BELL: char = '\u{EA8F}';
@@ -213,6 +215,23 @@ impl Badge {
 /// The red that programs use for theirs, dark enough for white letters.
 const BADGE: Color = smooth_core::color::rgb(0xd92d3a);
 
+/// See `smooth_core::fan`.
+#[derive(Clone)]
+pub struct Fan {
+    /// The middle of the chosen card, and how large it is.
+    pub at: (f32, f32),
+    pub size: (f32, f32),
+    pub cards: Vec<FanCard>,
+}
+#[derive(Clone)]
+pub struct FanCard {
+    pub win: isize,
+    /// So many places to the right of the chosen one.
+    pub away: isize,
+    /// Shown while there is no picture of the window.
+    pub icon: Drawn,
+}
+
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
@@ -271,6 +290,8 @@ pub struct Out {
     pub tiles: Vec<(String, Rect)>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
+    /// Windows as cards that stand behind each other.
+    pub fan: Option<Fan>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// A line that changes now and then, as the words of a song do: each gives way to the next.
@@ -290,6 +311,10 @@ impl Out {
         self.sprites.iter_mut().for_each(|s| flip(&mut s.r));
         self.thumbs.iter_mut().for_each(|t| flip(&mut t.1));
         self.edits.iter_mut().for_each(|e| flip(&mut e.1));
+        if let Some(f) = &mut self.fan {
+            f.cards.iter_mut().for_each(|c| c.away = -c.away);
+            f.at = (w - f.at.0, f.at.1);
+        }
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));

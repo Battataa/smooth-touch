@@ -3,6 +3,7 @@
 use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, sunk, Ctx, Drawn, Out, Role, Spot, Sprite, Ui};
 use crate::views::{self, topic, Still};
+use smooth_compose::deck::{Card, Deck, Pose};
 use smooth_compose::glass::{fade, go, scale, zoom, Slide};
 use smooth_compose::parts::{glide, push, settle, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use smooth_compose::play;
@@ -11,6 +12,7 @@ use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::{Edge, PressStyle};
 use smooth_core::date::Date;
+use smooth_core::fan;
 use smooth_core::start::{Target, Tile, Zone};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Pair, Path, Spring};
@@ -29,6 +31,8 @@ pub struct Cx<'a> {
     pub ctx: Ctx,
     pub scale: f32,
     pub lens: &'a Lens,
+    /// The window all of it is in.
+    pub win: isize,
 }
 
 const TILE: f32 = 480.0;
@@ -601,6 +605,7 @@ pub struct Page {
     marquee: Option<(Rect, String, Marquee)>,
     verse: Option<(Rect, String, Verse)>,
     sprites: HashMap<String, Live>,
+    fan: Option<Fanned>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
@@ -612,6 +617,14 @@ pub struct Page {
 /// Live window pictures are drawn above our visuals, so a gliding ring would pass behind them.
 fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
     follow.filter(|_| !has_thumbs)
+}
+
+/// The cards of `Out::fan` on the screen.
+struct Fanned {
+    deck: Deck,
+    size: (f32, f32),
+    at: (f32, f32),
+    cards: HashMap<isize, Card>,
 }
 
 impl Page {
@@ -654,6 +667,7 @@ impl Page {
             marquee: None,
             verse: None,
             sprites: HashMap::new(),
+            fan: None,
             gone: vec![],
             turned: false,
             held: None,
@@ -769,6 +783,7 @@ impl Page {
         self.out = out;
         self.hollow(cx, glass)?;
         self.parts(cx, soft)?;
+        self.fan(cx)?;
         self.sprites(cx)?;
         self.stay(cx, glass, w, at)?;
         let (body, day) = (self.body.take(), self.day.take());
@@ -892,6 +907,60 @@ impl Page {
         let time = cx.motion.content_in();
         fade(&v, None, 0.0, time, time.mul_f32(0.5))?;
         self.gone.push((self.root.clone(), v, Instant::now() + time.mul_f32(1.5)));
+        Ok(())
+    }
+
+    /// The cards go to their places; those that come along start one place further out.
+    fn fan(&mut self, cx: &Cx) -> Result<()> {
+        let k = cx.scale;
+        let Some(f) = self.out.fan.clone() else {
+            if let Some(old) = self.fan.take() {
+                self.drop_part(&old.deck.visual);
+            }
+            return Ok(());
+        };
+        let size = ((f.size.0 * k).round(), (f.size.1 * k).round());
+        let at = (f.at.0 * k, f.at.1 * k);
+        if self.fan.as_ref().is_some_and(|o| o.size != size || o.at != at) {
+            let old = self.fan.take().unwrap();
+            self.drop_part(&old.deck.visual);
+        }
+        let new = self.fan.is_none();
+        if new {
+            let deck = Deck::new(cx.gfx, at, fan::DISTANCE * size.0)?;
+            self.root.Children()?.InsertAtTop(&deck.visual)?;
+            self.fan = Some(Fanned { deck, size, at, cards: HashMap::new() });
+        }
+        let on = self.fan.as_mut().unwrap();
+        let pose = |away: isize| {
+            let p = fan::pose(away);
+            Pose { at: (at.0 + p.x * size.0, at.1), z: p.z * size.0, turn: p.turn, shade: p.shade, alpha: p.alpha }
+        };
+        let gone: Vec<isize> = on.cards.keys().filter(|w| !f.cards.iter().any(|c| c.win == **w)).copied().collect();
+        for w in gone {
+            on.deck.remove(&on.cards.remove(&w).unwrap());
+        }
+        let mut order: Vec<_> = f.cards.iter().collect();
+        order.sort_by_key(|c| std::cmp::Reverse(c.away.unsigned_abs()));
+        for c in order {
+            let first = !on.cards.contains_key(&c.win);
+            if first {
+                let card = Card::new(cx.gfx, cx.win, c.win, size, 12.0 * k, ((2.0 * k).round(), cx.st.pal.accent))?;
+                let (w, h) = f.size;
+                card.back.paint(w, h, k, |p| {
+                    p.fill(p.area(), 12.0, cx.st.pal.tint.1.alpha(1.0));
+                    draw_sprite(p, &cx.st.pal, &c.icon, p.area().center(56.0, 56.0));
+                })?;
+                if !new {
+                    card.go(pose(c.away + c.away.signum()), None)?;
+                }
+                on.cards.insert(c.win, card);
+            }
+            let card = &on.cards[&c.win];
+            on.deck.raise(card)?;
+            card.go(pose(c.away), cx.motion.follow().filter(|_| !(first && new)))?;
+            card.mark(c.away == 0, cx.motion.content_in())?;
+        }
         Ok(())
     }
 

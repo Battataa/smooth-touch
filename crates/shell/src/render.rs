@@ -340,6 +340,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.pointed = st.switch.get(st.selected).copied();
             What::Switcher
         }
+        "switcher-cards" => {
+            st.cfg.switcher.look = smooth_core::config::SwitcherLook::Cards;
+            What::Switcher
+        }
         "t3-chat" | "t3-new" | "t3-none" => {
             use smooth_core::agents::{Agent, ChatMessage, ChatRole, Phase, Project, ProviderOption};
             let chat = &mut st.t3_chat;
@@ -987,6 +991,18 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         }
         for (_, r) in &out.thumbs {
             p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        }
+        if let Some(f) = &out.fan {
+            // Flat, but in the right places.
+            let mut cards: Vec<_> = f.cards.iter().filter_map(|c| Some((c, views::switcher::strip(c.away, f.at, f.size)?))).collect();
+            cards.sort_by_key(|c| std::cmp::Reverse(c.0.away.unsigned_abs()));
+            for (c, r) in cards {
+                p.fill_gradient(r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+                p.stroke(r, 9.0, if c.away == 0 { 2.0 } else { 1.0 }, if c.away == 0 { st.pal.accent } else { st.pal.line });
+                if c.away == 0 {
+                    draw_sprite(p, &st.pal, &c.icon, r.center(56.0, 56.0));
+                }
+            }
         }
         if let Some((r, h)) = out.body {
             p.clip(r);

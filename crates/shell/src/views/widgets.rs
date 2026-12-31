@@ -384,7 +384,13 @@ fn top(ui: &mut Ui, mut a: Rect, by: By) {
 
 fn net_apps(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    ui.text("Using the network", a.cut_top(28.0), 12.5, 600, c.dim);
+    let mut head = a.cut_top(28.0);
+    // Windows tells only administrators how much each connection carries.
+    static ALLOWED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| smooth_platform::wins::elevated(std::process::id()));
+    if !*ALLOWED {
+        ui.right("Speeds need administrator", head.cut_right(160.0), 11.0, 400, c.faint);
+    }
+    ui.text("Using the network", head, 12.5, 600, c.dim);
     a.cut_top(6.0);
     if st.net_apps.is_empty() {
         ui.center("No active connections", a, 12.5, 400, c.faint);

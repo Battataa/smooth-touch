@@ -28,7 +28,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, taskbar, tray, util, vault, wins};
+use smooth_platform::{audio, badges, keyboard, keys, liked, media, net, notify, power, taskbar, tray, util, vault, wins};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -243,6 +243,7 @@ struct Devices {
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
+    pub liked: Sender<liked::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
@@ -343,6 +344,8 @@ pub struct App {
     pub turned: i32,
     /// The wheel is moving through the song, which has not been told yet.
     pub seeking: bool,
+    /// The song Spotify was last asked about.
+    asked_liked: Option<String>,
     /// How large everything was when a slider was taken hold of.
     pub grab_scale: f32,
     /// The wheel where a whole swipe is one step.
@@ -517,6 +520,7 @@ impl App {
         media::quiet(&st.cfg.pill.quiet);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            liked: liked::start(link.post(Msg::Liked)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net), link.post(|()| Msg::Device)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -580,6 +584,7 @@ impl App {
             key_used: false,
             turned: 0,
             seeking: false,
+            asked_liked: None,
             grab_scale: 1.0,
             steps: Default::default(),
             flipped: None,
@@ -763,10 +768,23 @@ impl App {
         self.leave();
     }
 
+    /// Asked once for each song, and only while the button for it can be seen: Spotify has some work with the answer.
+    fn ask_liked(&mut self) {
+        let seen = self.st.keys.is_some() || matches!(self.panel(), Some(What::Home | What::Player | What::Quick(_)));
+        let song = self.st.track.as_ref().filter(|t| seen && media::is_spotify(&t.app)).map(|t| t.title.clone());
+        if self.asked_liked != song {
+            if let Some(t) = &song {
+                let _ = self.to.liked.send(liked::Cmd::Look(t.clone()));
+            }
+            self.asked_liked = song;
+        }
+    }
+
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         self.pull_list();
         self.step_keys();
+        self.ask_liked();
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -1840,6 +1858,13 @@ impl App {
                 } else {
                     self.cancel(Tick::Song);
                     self.track(t);
+                }
+            }
+            Msg::Liked((title, is)) => {
+                let is = is.map(|on| (title.clone(), on));
+                if st.track.as_ref().is_some_and(|t| t.title == title) && st.liked != is {
+                    st.liked = is;
+                    self.dirty |= topic::MEDIA;
                 }
             }
             Msg::Songs(key, found) => {
@@ -3328,7 +3353,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now) || st.hint.as_ref().is_some_and(|h| h.until > now);
-        let song = st.music().is_some() && st.song_until.is_some_and(|t| t > now);
+        let song = st.music().is_some_and(|m| st.song_until.is_some_and(|t| t > now) || st.cfg.bar.music_stays && m.playing);
         let typing = st.keyboard_until.is_some_and(|t| t > now);
         let level = [st.volume_until, st.light.map(|l| l.1)].into_iter().flatten().any(|t| t > now);
         let toast = !st.cfg.alerts.island && st.cfg.alerts.card == Corner::Off && st.toast.as_ref().is_some_and(|t| t.until > now);
@@ -4702,6 +4727,8 @@ impl App {
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);
         self.screen_time();
+        // What still stands in a field is kept as if it had been left.
+        self.commit_field();
         self.save_now();
         audio::stop_listening();
         keys::stop();

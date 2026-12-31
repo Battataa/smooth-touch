@@ -60,6 +60,10 @@ choice!(
     SwitcherAt { Middle, Bar }
 );
 choice!(
+    /// Alt+Tab as a grid of windows, or as cards that stand behind each other.
+    SwitcherLook { Grid, Cards }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -475,6 +479,7 @@ pub struct General {
 #[serde(default)]
 pub struct Switcher {
     pub place: SwitcherAt,
+    pub look: SwitcherLook,
     /// Pointing at a window does not choose it.
     pub by_click: bool,
     /// Leave out the windows on other screens.
@@ -554,6 +559,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// The pill stays on the screen for as long as music plays, while the rest of the bar is hidden.
+    pub music_stays: bool,
     /// Darkens the empty space along the bar when a window is maximized (0.0 – 1.0).
     pub maximized_shade: f32,
     /// The edge lights up under the pointer that calls the bar.
@@ -1295,6 +1302,7 @@ impl Default for Bar {
             edge_glow: true,
             line: false,
             on_alert: false,
+            music_stays: false,
             reserve_space: true,
             distance: 8.0,
             backing: Backing::Off,

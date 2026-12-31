@@ -287,6 +287,10 @@ fn media(ui: &mut Ui, r: Rect) {
         let back = tabs(st).first().copied().unwrap_or_default();
         ui.icon_button(b, g::TEXT, tr("Lyrics"), Act::Tab(if on { back } else { Tab::Lyrics })).role = Role::Toggle(on);
     }
+    if let Some(on) = st.likes() {
+        let b = top.cut_right(34.0);
+        like(ui, rect(b.x, b.y - 3.0, 28.0, 28.0), on, tint);
+    }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
@@ -327,6 +331,21 @@ fn media(ui: &mut Ui, r: Rect) {
     transport_keys(ui, keys.cut_left(120.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
     keys.cut_left(16.0);
     loudness(ui, keys, &t.app);
+}
+
+/// What the heart says.
+pub(super) fn like_label(on: bool) -> &'static str {
+    if on {
+        "In your Liked Songs"
+    } else {
+        "Add to Liked Songs"
+    }
+}
+/// Adds the song to the liked ones, and says that it is one.
+pub(super) fn like(ui: &mut Ui, r: Rect, on: bool, tint: smooth_core::color::Color) {
+    ui.p.icon(if on { g::HEART_FULL } else { g::HEART }, r, 14.0, if on { tint } else { ui.c.text });
+    let s = ui.spot(r, like_label(on), r.h / 2.0, Act::Media(smooth_platform::media::Cmd::Like));
+    (s.role, s.tip) = (Role::Toggle(on), Some(like_label(on).into()));
 }
 
 /// The volume of the program that plays, not of the computer.
