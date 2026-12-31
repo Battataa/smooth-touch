@@ -9,7 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
 - **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
-- **Discord on the bar**: mute, deafen and leave the call from a pill of its own, see new messages, and open recent chats and servers. Turn it on under Settings → Steam and network → Discord. It reads Discord's own window, so it needs no account, and is there while Discord runs. Servers you scroll past in Discord are remembered, in the same order.
+- **Discord on the bar**: mute, deafen and leave the call from a pill of its own, see new messages, and open recent chats and servers. Turn it on under Settings → Steam and network → Discord. It reads Discord's own window, so it needs no account, and is there while Discord runs. Servers you scroll past in Discord are remembered, in the same order. Tried with one version of Discord only: with another, some of it may be missing.
 - **Less memory while you do other things**: once Smooth has not been used for a while it lets go of what it does not need in RAM, by itself.
 - **Alt+Tab without its background**: turn off "Background of Alt+Tab", under Settings → Alt+Tab, and only the windows are shown. Works with the grid and the cards.
 
