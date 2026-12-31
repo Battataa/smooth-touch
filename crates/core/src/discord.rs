@@ -1,4 +1,4 @@
-//! What Discord's window says, taken apart: its servers, its chats and who a message goes to.
+//! What Discord's window says, taken apart: its servers, its chats and the voice buttons.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Server {
@@ -107,34 +107,6 @@ pub fn link(path: &str) -> Option<String> {
     let (server, chat) = (parts.next()?, parts.next()?);
     ((server == "@me" || id(server)) && id(chat) && parts.next().is_none()).then(|| format!("discord://-{path}"))
 }
-/// Whether the field for messages is the one of that chat. `field` is what Discord calls it: `Message #general`. What a
-/// notification says may be more than the name: `Ann (#general, Text Channels)`.
-pub fn goes_to(field: &str, wanted: &str) -> bool {
-    let Some((_, to)) = field.split_once(' ') else { return false };
-    let to = to.trim();
-    let bare = |s: &str| s.trim().trim_start_matches(['#', '@']).to_lowercase();
-    if bare(to).is_empty() {
-        return false;
-    }
-    match wanted.rsplit_once(" (").and_then(|(_, inside)| inside.strip_suffix(')')) {
-        // The channel, not whoever wrote there.
-        Some(inside) if inside.starts_with('#') => to.starts_with('#') && bare(inside.split(',').next().unwrap_or("")) == bare(to),
-        Some(inside) => bare(inside) == bare(to) || bare(wanted) == bare(to),
-        None => bare(wanted) == bare(to),
-    }
-}
-/// Whether a message on the screen, `chat-messages-<channel>-<message>`, is in the chat at that path.
-pub fn is_in(message: &str, path: &str) -> bool {
-    let chat = path.rsplit('/').next().unwrap_or("");
-    let id = message.strip_prefix("chat-messages-").and_then(|r| r.split_once('-'));
-    link(path).is_some() && id.is_some_and(|(c, _)| c == chat)
-}
-/// Whether a message on the screen is the one a notification told of. Both have signs of their own around the words.
-pub fn says(message: &str, note: &str) -> bool {
-    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let start: String = bare(note).chars().take(60).collect();
-    start.chars().count() >= 2 && bare(message).contains(&start)
-}
 /// The one seen now comes first.
 pub fn remember(all: &mut Vec<Chat>, c: &Chat, most: usize) -> bool {
     if all.first() == Some(c) {
@@ -177,22 +149,6 @@ mod tests {
         }
     }
     #[test]
-    fn a_message_goes_to_nobody_else() {
-        assert!(goes_to("Message #general", "#general") && goes_to("Message @Ann", "Ann"));
-        assert!(goes_to("Message #general", "Ann (#general, Text Channels)"));
-        assert!(goes_to("Message Tea club", "Ann (Tea club)"));
-        for (field, wanted) in [
-            ("Message @Anna", "Ann"),
-            ("Message #general", "Ann (#general-2, Text)"),
-            ("Message @general", "Ann (#general, Text)"),
-            ("Message @Ann", "Ann (#general, Text)"),
-            ("Message", "Ann"),
-            ("Message #", ""),
-        ] {
-            assert!(!goes_to(field, wanted), "{field} is not {wanted}");
-        }
-    }
-    #[test]
     fn who_is_muted_is_told_by_whoever_changed_last() {
         let (on, off) = (Some((true, false)), Some((false, false)));
         let mut v = Voice::default();
@@ -231,15 +187,6 @@ mod tests {
         let f = |m, d| saved(&format!(r#"{{"x":"1","libdiscord.voice.self_mute_deaf":"{{\"mute\":{m},\"deaf\":{d}}}"}}"#));
         assert_eq!((f(false, false), f(true, false), f(false, true)), (Some((false, false)), Some((true, false)), Some((true, true))));
         assert_eq!((saved(""), saved("{}"), saved(r#"{"libdiscord.voice.self_mute_deaf":"{"}"#)), (None, None, None));
-    }
-    #[test]
-    fn the_right_chat_is_known_by_what_is_in_it() {
-        let (id, path) = ("chat-messages-223456789012345678-323456789012345678", "/channels/@me/223456789012345678");
-        assert!(is_in(id, path));
-        assert!(!is_in(id, "/channels/@me/223456789012345679") && !is_in(id, "/channels/@me/323456789012345678"));
-        assert!(!is_in("chat-messages-", path) && !is_in("", path) && !is_in(id, ""));
-        assert!(says("Ann said: are you **there**?, , 9:09 PM", "Are you there?"));
-        assert!(!says("Ann said: hello, , 9:09 PM", "are you there?") && !says("Ann said: hello", "") && !says("Ann", "?!"));
     }
     #[test]
     fn the_newest_chat_is_first_and_there_once() {

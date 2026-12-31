@@ -241,25 +241,11 @@ pub enum Tab {
     Lyrics,
 }
 
-/// Who an answer on Discord is for: whoever a notification is from, or a chat.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ReplyTo {
-    Note(u32),
-    Chat(String),
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct Reply {
-    pub name: String,
-    pub to: ReplyTo,
-}
 #[derive(Default)]
 pub struct Discord {
     pub look: smooth_core::discord::Look,
     /// The chats that were open, the last one first. They are not written down anywhere.
     pub recent: Vec<smooth_core::discord::Chat>,
-    pub reply: Option<Reply>,
-    /// On its way.
-    pub sending: Option<Reply>,
     /// What the servers look like, by name.
     pub pictures: HashMap<String, Rc<Bitmap>>,
 }
@@ -272,8 +258,6 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
-    /// An answer to somebody on Discord.
-    Reply,
     Town,
     Github,
     Calendar,
@@ -522,8 +506,6 @@ pub enum Act {
     /// The server with that name, and the chat with that path.
     DiscordServer(String),
     DiscordChat(String),
-    /// Write to somebody there, or do not.
-    DiscordReply(Option<Reply>),
     /// Its downloads, in the window it has open if there is one.
     Downloads,
     Reveal(String),

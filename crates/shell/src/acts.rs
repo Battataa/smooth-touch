@@ -908,12 +908,6 @@ impl App {
                     });
                 }
             }
-            Act::DiscordReply(to) => {
-                self.st.drafts.insert(Field::Reply, TextBox::default());
-                self.st.discord.reply = to;
-                self.set_field(self.st.discord.reply.is_some().then_some(Field::Reply));
-                self.dirty |= topic::DISCORD | topic::EDIT;
-            }
             Act::Downloads => {
                 // Steam takes a moment to answer a link, but its window can come at once.
                 let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
@@ -1374,28 +1368,6 @@ impl App {
                 }
             }
             Field::Name | Field::Words | Field::Engine | Field::AccentHex | Field::Github => self.set_field(None),
-            Field::Reply => {
-                if text.is_empty() {
-                    return;
-                }
-                // One at a time, or the second would open its chat under the first.
-                if self.st.discord.sending.is_some() {
-                    return;
-                }
-                let Some(r) = self.st.discord.reply.take() else { return };
-                clear(self);
-                let (path, said) = match &r.to {
-                    ReplyTo::Note(id) => (None, self.st.note(*id).map(|n| n.body.clone()).unwrap_or_default()),
-                    ReplyTo::Chat(path) => (Some(path.clone()), String::new()),
-                };
-                let ours = |h: &isize| self.screens.iter().any(|s| s.input == *h);
-                let back = Some(self.before).filter(|h| *h != 0).or_else(|| Some(wins::foreground()).filter(|h| !ours(h))).unwrap_or(0);
-                let name = r.name.clone();
-                self.st.discord.sending = Some(r);
-                self.set_field(None);
-                self.dirty |= topic::DISCORD | topic::EDIT;
-                self.discord(discord::Cmd::Write(discord::Letter { name, path, said, text, opened: false, back }));
-            }
             Field::T3Chat => {
                 if self.st.t3_chat.sending {
                     return;

@@ -20,7 +20,6 @@ const SERVER: &str = "rail-guild";
 const CHANNEL: &str = "sidebar-channel";
 const CALL: &str = "rtc-channel";
 const LEAVE: &str = "rtc-disconnect";
-const WRITE: &str = "chat-composer";
 
 pub enum Cmd {
     /// How things are. Without `all` only the voice buttons, which is much less work for Discord.
@@ -32,36 +31,11 @@ pub enum Cmd {
     Leave,
     /// Show the server with that name.
     Server(String),
-    /// Send words to somebody.
-    Write(Letter),
-}
-#[derive(Clone)]
-pub struct Letter {
-    /// What the chat is called, and where it is, if that is known.
-    pub name: String,
-    pub path: Option<String>,
-    /// What the notification said that this answers.
-    pub said: String,
-    pub text: String,
-    /// The chat was asked for already, and comes up.
-    pub opened: bool,
-    /// The window to go back to.
-    pub back: isize,
 }
 pub enum Answer {
     Look(Look),
-    Wrote(Wrote, Letter),
     /// What servers look like, by name.
     Pictures(Vec<(String, Pixels)>),
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Wrote {
-    Sent,
-    /// It stands in the field, and the user has to send it.
-    Waits,
-    /// Its chat has to be opened first.
-    Closed,
-    Not,
 }
 
 /// What was found last time. It stays good until Discord builds that part of its window anew.
@@ -104,9 +78,6 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                 known = None;
                 (voice, pressed) = (Voice::default(), None);
                 last = Look::default();
-                if let Cmd::Write(l) = c {
-                    post(Answer::Wrote(Wrote::Not, l));
-                }
                 post(Answer::Look(last.clone()));
                 continue;
             };
@@ -142,18 +113,6 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                     let _ = select(ui, window, &name);
                     wins::activate(window.0 as isize);
                     std::thread::sleep(Duration::from_millis(300));
-                    all = true;
-                }
-                Cmd::Write(l) => {
-                    let done = write(ui, window, &l).unwrap_or(Wrote::Not);
-                    let ours = window.0 as isize;
-                    match done {
-                        // The user was elsewhere, and is to stay there.
-                        Wrote::Sent if l.back != 0 && l.back != ours && wins::foreground() == ours => wins::activate(l.back),
-                        Wrote::Waits => wins::activate(ours),
-                        _ => {}
-                    }
-                    post(Answer::Wrote(done, l));
                     all = true;
                 }
             }
@@ -364,79 +323,6 @@ fn select(ui: &IUIAutomation, window: HWND, name: &str) -> Result<()> {
         Err(E_FAIL.into())
     }
 }
-/// Whether that chat is open for certain: by the number of its channel, or by the message that is answered. Two can have the same name.
-fn certain(ui: &IUIAutomation, window: HWND, l: &Letter) -> bool {
-    let look = || unsafe {
-        let ask = ui.CreateCacheRequest()?;
-        ask.AddProperty(UIA_AutomationIdPropertyId)?;
-        ask.AddProperty(UIA_NamePropertyId)?;
-        let groups = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_GroupControlTypeId.0))?;
-        let found = ui.ElementFromHandle(window)?.FindAllBuildCache(TreeScope_Descendants, &groups, &ask)?;
-        let mut all = vec![];
-        for i in 0..found.Length()? {
-            let e = found.GetElement(i)?;
-            let id = e.CachedAutomationId()?.to_string();
-            if id.starts_with("chat-messages-") {
-                all.push((id, e.CachedName()?.to_string()));
-            }
-        }
-        Ok::<_, Error>(match &l.path {
-            Some(p) => !all.is_empty() && all.iter().all(|m| discord::is_in(&m.0, p)),
-            None => all.iter().rev().take(20).any(|m| discord::says(&m.1, &l.said)),
-        })
-    };
-    look().unwrap_or(false)
-}
-/// Go to a chat that is in the list at the side, without bringing Discord to the front.
-fn go(ui: &IUIAutomation, window: HWND, path: &str) -> Result<()> {
-    unsafe {
-        let is =
-            ui.CreateAndCondition(&ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(CHANNEL))?, &ui.CreatePropertyCondition(UIA_ValueValuePropertyId, &VARIANT::from(path))?)?;
-        ui.ElementFromHandle(window)?.FindFirst(TreeScope_Descendants, &is)?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()
-    }
-}
-/// Only into the field of the right chat, and only while that is empty: what stands there is the user's own. It is sent only when
-/// it is certain where it goes.
-fn write(ui: &IUIAutomation, window: HWND, l: &Letter) -> Result<Wrote> {
-    unsafe {
-        let field = || one(ui, window, WRITE).ok().filter(|f| f.CurrentName().is_ok_and(|n| discord::goes_to(&n.to_string(), &l.name)));
-        let sure = || field().filter(|_| certain(ui, window, l));
-        let mut found = sure();
-        if found.is_none() && !l.opened {
-            if l.path.as_ref().is_some_and(|p| go(ui, window, p).is_ok()) {
-                found = until(12, 100, sure);
-            }
-            if found.is_none() {
-                return Ok(Wrote::Closed);
-            }
-        }
-        // What it said may be out of sight, or the chat still empty. Then the name has to do, and the user sends it.
-        let Some(f) = found.or_else(|| until(25, 120, sure)).or_else(field) else { return Ok(Wrote::Not) };
-        let value = f.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
-        let there = || value.CurrentValue().map(|v| v.to_string().trim().to_string());
-        let before = there()?;
-        let hint = f.CurrentName()?.to_string();
-        if !before.is_empty() && before != hint.trim() {
-            return Ok(Wrote::Not);
-        }
-        let text = l.text.trim();
-        let _ = f.SetFocus();
-        value.SetValue(&BSTR::from(text))?;
-        if until(12, 50, || there().is_ok_and(|t| t == text).then_some(())).is_none() {
-            return Ok(if there().is_ok_and(|t| t.is_empty() || t == hint.trim()) { Wrote::Not } else { Wrote::Waits });
-        }
-        // A slash begins a command. Somebody may also have gone to another chat by now.
-        if text.starts_with('/') || sure().is_none() {
-            return Ok(Wrote::Waits);
-        }
-        let (down, up) = (LPARAM(0x001C_0001), LPARAM(0xC01C_0001));
-        PostMessageW(Some(window), WM_KEYDOWN, WPARAM(0x0D), down)?;
-        PostMessageW(Some(window), WM_KEYUP, WPARAM(0x0D), up)?;
-        let gone = until(25, 60, || there().is_ok_and(|t| t.is_empty() || t == hint.trim()).then_some(()));
-        Ok(if gone.is_some() { Wrote::Sent } else { Wrote::Waits })
-    }
-}
-
 fn title(h: HWND) -> String {
     let mut b = [0u16; 512];
     let n = unsafe { GetWindowTextW(h, &mut b) } as usize;

@@ -544,7 +544,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Steam)
         }
-        "discord" | "discord-few" | "discord-off" | "discord-reply" | "discord-muted" | "discord-bar" => {
+        "discord" | "discord-few" | "discord-off" | "discord-muted" | "discord-bar" => {
             use smooth_core::discord::{server, Chat};
             let chat = |id: u64, name: &str, server: &str| Chat { path: format!("/channels/@me/{id}"), name: name.into(), server: server.into() };
             let l = &mut st.discord.look;
@@ -564,11 +564,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.notes.clear();
                 st.discord.recent.clear();
                 (st.discord.look.call, st.discord.look.servers) = (None, vec![]);
-            }
-            if name == "discord-reply" {
-                st.discord.reply = Some(Reply { name: "Robin".into(), to: ReplyTo::Note(900) });
-                st.field = Some(Field::Reply);
-                st.drafts.insert(Field::Reply, TextBox::new("In ten minutes"));
             }
             st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai | Island::Steam | Island::Discord));
             st.cfg.bar.order.insert(0, Island::Discord);

@@ -2114,38 +2114,6 @@ impl App {
                 st.discord.pictures.extend(v.into_iter().map(|(name, p)| (name, Bitmap::new(p.w, p.h, p.bgra))));
                 self.dirty |= topic::DISCORD;
             }
-            Msg::Discord(os::discord::Answer::Wrote(how, mut l)) => {
-                use os::discord::Wrote;
-                let to = self.st.discord.sending.take();
-                self.dirty |= topic::DISCORD;
-                match (how, to) {
-                    (Wrote::Closed, Some(to)) => {
-                        let at = self.keyboard();
-                        match &to.to {
-                            ReplyTo::Note(id) => self.act(Act::DiscordNote(*id), at),
-                            ReplyTo::Chat(path) => self.act(Act::DiscordChat(path.clone()), at),
-                        }
-                        self.close(false);
-                        self.st.discord.sending = Some(to);
-                        l.opened = true;
-                        self.discord(os::discord::Cmd::Write(l));
-                    }
-                    (Wrote::Sent, Some(Reply { to: ReplyTo::Note(id), .. })) if self.st.note(id).is_some() => {
-                        self.older(id);
-                        self.dismiss(id);
-                    }
-                    (Wrote::Sent, _) => {}
-                    (Wrote::Waits, _) => {
-                        self.close(false);
-                        self.say("Your message is not sent yet", "Look at the chat in Discord and press Enter there");
-                    }
-                    _ => {
-                        // It must not be lost, and must not go to somebody else.
-                        self.copy(&l.text);
-                        self.say("Your message was not sent", "It was copied, so paste it into the chat with Ctrl+V");
-                    }
-                }
-            }
             // During a download there are many of these, and one look a second is enough.
             Msg::SteamChanged => {
                 if st.cfg.bar.zone(Island::Steam).is_some() && !self.waiting(Tick::Steam) {
@@ -3649,7 +3617,6 @@ impl App {
                 }
             }
             What::Widget(Island::Discord) => {
-                self.st.discord.reply = None;
                 self.later(Tick::Discord, 0);
             }
             What::Widget(Island::Steam) => {

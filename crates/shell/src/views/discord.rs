@@ -3,7 +3,6 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::color::Color;
 use smooth_core::config::Island;
-use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::notify::Note;
 
@@ -14,8 +13,6 @@ const GAP: f32 = 10.0;
 const ROW: f32 = 48.0;
 const LINE: f32 = 36.0;
 const TITLE: f32 = 26.0;
-/// The field for an answer, with a line above it that says to whom.
-const WRITE: f32 = 62.0;
 /// How many chats are remembered.
 pub const RECENT: usize = 5;
 const NOTES: usize = 5;
@@ -90,9 +87,8 @@ fn list(st: &State) -> f32 {
     part(notes(st).len(), ROW) + part(d.recent.len(), LINE) + part(d.look.servers.len(), LINE)
 }
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let write = if st.discord.reply.is_some() || st.discord.sending.is_some() { WRITE + GAP } else { 0.0 };
     let list = if st.discord.look.there { list(st).max(LINE) } else { 90.0 };
-    (360.0, (PAD * 2.0 + HEAD + GAP + VOICE + GAP + write + list).min(ctx.h - 90.0).min(620.0))
+    (360.0, (PAD * 2.0 + HEAD + GAP + VOICE + GAP + list).min(ctx.h - 90.0).min(620.0))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -135,39 +131,11 @@ pub fn draw(ui: &mut Ui) {
     };
     ui.text(title, rect(q.x, q.y + 1.0, q.w, 20.0), 13.5, 600, c.text);
     ui.text(sub, rect(q.x, q.y + 21.0, q.w, 17.0), 12.0, 400, c.dim);
-    if let Some(to) = &d.reply {
-        let mut w = a.cut_bottom(WRITE);
-        a.cut_bottom(GAP);
-        let mut line = w.cut_top(24.0);
-        ui.icon_button(line.cut_right(24.0), g::CLOSE, tr("Cancel"), Act::DiscordReply(None));
-        ui.text(&format!("To {}", to.name), line, 12.5, 600, c.dim);
-        w.cut_top(2.0);
-        let send = w.cut_right(36.0);
-        w.cut_right(6.0);
-        ui.field(w, Field::Reply, "Write a message", None, 13.0);
-        let ready = !st.draft(Field::Reply).trim().is_empty();
-        ui.p.fill(send, 18.0, if ready { c.accent } else { c.track });
-        ui.p.icon(g::SEND, send, 15.0, if ready { c.on_accent } else { c.faint });
-        if ready {
-            ui.spot(send, "Send", 18.0, Act::Submit(Field::Reply)).tip = Some("Send".into());
-        }
-    }
-    if let (Some(to), None) = (&d.sending, &d.reply) {
-        let w = a.cut_bottom(WRITE);
-        a.cut_bottom(GAP);
-        ui.center(&format!("Sending to {}…", to.name), w, 12.5, 600, c.dim);
-    }
     ui.out.body = Some((a, list(st)));
 }
 
 fn heading(ui: &Ui, a: &mut Rect, s: &str) {
     ui.text(s, a.cut_top(TITLE), 12.5, 600, ui.c.dim);
-}
-/// The button at the end of a line, to write there.
-fn answer(ui: &mut Ui, r: &mut Rect, to: Reply) {
-    let b = r.cut_right(30.0).center(28.0, 28.0);
-    let label = format!("Write to {}", to.name);
-    ui.icon_button(b, g::SEND, &label, Act::DiscordReply(Some(to)));
 }
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
@@ -184,7 +152,6 @@ pub fn body(ui: &mut Ui) {
             r.cut_left(6.0);
             ui.sender(n, r.cut_left(32.0).center(30.0, 30.0));
             r.cut_left(10.0);
-            answer(ui, &mut r, Reply { name: n.title.clone(), to: ReplyTo::Note(n.id) });
             ui.text(&n.title, rect(r.x, r.y + 5.0, r.w - 6.0, 19.0), 13.0, 600, c.text);
             ui.text(&n.body.replace('\n', " "), rect(r.x, r.y + 24.0, r.w - 6.0, 18.0), 12.0, 400, c.dim);
         }
@@ -196,7 +163,6 @@ pub fn body(ui: &mut Ui) {
             let mut r = a.cut_top(LINE);
             ui.spot(r.inset(0.0, 1.0), &x.name, 12.0, Act::DiscordChat(x.path.clone()));
             r.cut_left(8.0);
-            answer(ui, &mut r, Reply { name: x.name.clone(), to: ReplyTo::Chat(x.path.clone()) });
             let w = (ui.p.measure(&x.name, 13.0, 600).ceil() + 2.0).min(r.w * 0.62);
             ui.text(&x.name, r.cut_left(w), 13.0, 600, c.text);
             r.cut_left(8.0);
