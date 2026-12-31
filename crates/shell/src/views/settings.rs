@@ -519,6 +519,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.windows_start",
             "search.start_at",
             "search.start_size",
+            "search.emoji_size",
+            "search.emoji_window",
             "search.pinned",
             "search.recent",
             "search.places",

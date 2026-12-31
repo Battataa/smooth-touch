@@ -3752,6 +3752,7 @@ impl App {
         match w {
             What::Start => {
                 self.st.start_folder = None;
+                self.st.emoji = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.can_hibernate = util::session::can_hibernate();

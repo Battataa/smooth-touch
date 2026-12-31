@@ -20,7 +20,7 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{GattCharacteristicUui
 use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Storage::Streams::DataReader;
-use windows::Win32::Foundation::{ERROR_BROKEN_PIPE, FreeLibrary, HANDLE};
+use windows::Win32::Foundation::{FreeLibrary, ERROR_BROKEN_PIPE, HANDLE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::{Pipes::PeekNamedPipe, Registry::*, Threading::CREATE_NO_WINDOW};
 use windows_future::{AsyncStatus, IAsyncOperation};
@@ -213,14 +213,7 @@ fn xinput_batteries() -> Vec<Peripheral> {
                     continue;
                 }
                 if let Some((percent, label)) = xinput_level(info.battery_level) {
-                    out.push(Peripheral {
-                        name: format!("Xbox Controller {}", user + 1),
-                        kind: DeviceKind::Gamepad,
-                        percent: Some(percent),
-                        level: label.into(),
-                        live: true,
-                        ..Default::default()
-                    });
+                    out.push(Peripheral { name: format!("Xbox Controller {}", user + 1), kind: DeviceKind::Gamepad, percent: Some(percent), level: label.into(), live: true, ..Default::default() });
                 }
             }
         }
@@ -266,21 +259,26 @@ pub fn read() -> Vec<Peripheral> {
         }
     };
     let bt: Vec<Peripheral> = if net::bluetooth_on() {
-        net::paired()
-            .into_iter()
-            .filter_map(|d| Some(Peripheral { name: d.name, kind: bt_kind(d.kind), percent: Some(d.battery?), live: true, ..Default::default() }))
-            .collect()
+        net::paired().into_iter().filter_map(|d| Some(Peripheral { name: d.name, kind: bt_kind(d.kind), percent: Some(d.battery?), live: true, ..Default::default() })).collect()
     } else {
         Vec::new()
     };
     let known: HashSet<String> = bt.iter().map(|d| d.name.trim().to_lowercase()).collect();
     let ble = if net::bluetooth_on() { ble_gatt_batteries(&known) } else { Vec::new() };
-    let hid: Vec<Peripheral> = mouse::batteries()
-        .into_iter()
-        .map(|m| Peripheral { name: m.name, kind: m.kind, percent: Some(m.percent), charging: m.charging.unwrap_or(false), live: true, ..Default::default() })
-        .collect();
+    let hid: Vec<Peripheral> =
+        mouse::batteries().into_iter().map(|m| Peripheral { name: m.name, kind: m.kind, percent: Some(m.percent), charging: m.charging.unwrap_or(false), live: true, ..Default::default() }).collect();
     let xinput = xinput_batteries();
     merge_peripherals([bt, ble, hid, xinput])
+}
+
+pub fn start(post: Post<Vec<Peripheral>>) -> SyncSender<()> {
+    let (tx, rx) = sync_channel(1);
+    crate::util::thread("peripheral batteries", move || {
+        while rx.recv().is_ok() {
+            post(read());
+        }
+    });
+    tx
 }
 
 #[cfg(test)]
@@ -308,14 +306,4 @@ mod tests {
         assert_eq!(merged[0].percent, Some(80));
         assert_eq!(merged[1].name, "Keychron K2");
     }
-}
-
-pub fn start(post: Post<Vec<Peripheral>>) -> SyncSender<()> {
-    let (tx, rx) = sync_channel(1);
-    crate::util::thread("peripheral batteries", move || {
-        while rx.recv().is_ok() {
-            post(read());
-        }
-    });
-    tx
 }

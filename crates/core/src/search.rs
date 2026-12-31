@@ -105,6 +105,15 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
 pub fn score_exact(query: &str, name: &str) -> Option<i32> {
     rank(query, name, false)
 }
+/// Like `score`, checking `others` (such as keywords) for each word at half weight.
+pub fn among<'a>(query: &str, name: &str, others: impl Iterator<Item = &'a str> + Clone) -> Option<i32> {
+    let mut words = query.split_whitespace().peekable();
+    words.peek()?;
+    words.try_fold(0, |sum, word| {
+        let other = others.clone().filter_map(|o| score_exact(word, o)).filter(|s| *s > 200).max().map(|s| s / 2);
+        Some(sum + score(word, name).max(other)?)
+    })
+}
 fn rank(query: &str, name: &str, slips: bool) -> Option<i32> {
     let name = letters(name);
     let low: Vec<char> = name.iter().map(|&c| fold(c)).collect();

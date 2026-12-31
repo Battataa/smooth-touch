@@ -195,6 +195,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Emoji categories and display sizes.
+    Emoji,
     /// The calendars to choose from, for the months and as the second one.
     Calendar,
     SecondCalendar,
@@ -314,6 +316,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The search in the emoji picker.
+    Emoji,
     /// Message composer for the attached T3 Code taskbar drawer.
     T3Chat,
     /// The search in the settings.
@@ -465,6 +469,8 @@ pub enum Act {
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
+    Emoji(bool),
+    EmojiGroup(Option<usize>),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -1006,6 +1012,7 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
+    pub emoji: Option<smooth_core::emoji::Emojis>,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
@@ -1239,6 +1246,7 @@ impl State {
             field: None,
             results: vec![],
             start_folder: None,
+            emoji: None,
             open_folders: Default::default(),
             pin_drag: None,
             clips: vec![],

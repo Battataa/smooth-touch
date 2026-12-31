@@ -2,6 +2,7 @@
 pub mod bar;
 pub mod clips;
 pub mod discord;
+pub mod emoji;
 pub mod home;
 pub mod island;
 pub mod keyboard;
@@ -200,7 +201,10 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", start::searching(st)), String::new()),
+        What::Start => (
+            format!("start{}{}", start::searching(st), st.emoji.is_some()),
+            st.emoji.as_ref().map_or(String::new(), |e| format!("{:?}{:?}{:?}", e.group, st.cfg.search.emoji_size, st.cfg.search.emoji_window)),
+        ),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),

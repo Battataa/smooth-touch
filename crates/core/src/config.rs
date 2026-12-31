@@ -233,6 +233,7 @@ choice!(
     StartButton { Smooth, Squares, Picture, Hidden }
 );
 choice!(StartSize { Small, Normal, Large });
+choice!(EmojiSize { Small, Normal, Large, Huge });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant, Startpage, Ecosia, Kagi, Own });
 
 impl Engine {
@@ -1083,6 +1084,8 @@ pub struct SearchCfg {
     pub windows_start: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
+    pub emoji_size: EmojiSize,
+    pub emoji_window: StartSize,
     pub pinned: bool,
     pub recent: bool,
     /// Buttons for the user's own folders at the bottom of Start.
@@ -1438,6 +1441,8 @@ impl Default for SearchCfg {
             windows_start: false,
             start_at: StartAt::Button,
             start_size: StartSize::Normal,
+            emoji_size: EmojiSize::Normal,
+            emoji_window: StartSize::Normal,
             pinned: true,
             recent: true,
             places: false,

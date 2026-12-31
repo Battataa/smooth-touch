@@ -1112,7 +1112,12 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Here => jobs::here(&self.link),
-            Act::Set(f) => self.set(|c| f(c)),
+            Act::Set(f) => {
+                self.set(|c| f(c));
+                self.reveal |= self.st.emoji.is_some();
+            }
+            Act::Emoji(on) => self.show_emojis(on),
+            Act::EmojiGroup(g) => self.emoji_group(g),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -1448,7 +1453,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Emoji => {}
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

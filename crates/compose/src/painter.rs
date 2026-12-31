@@ -99,6 +99,19 @@ impl Shared {
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
     }
+    /// Which characters the system emoji font can draw.
+    pub fn signs(&self) -> impl Fn(char) -> bool {
+        let font = || unsafe {
+            let mut c = None;
+            let (mut i, mut ok) = (0, BOOL(0));
+            self.dwrite.GetSystemFontCollection(&mut c, false).ok()?;
+            let c: IDWriteFontCollection = c?;
+            c.FindFamilyName(h!("Segoe UI Emoji"), &mut i, &mut ok).ok()?;
+            c.GetFontFamily(i).ok()?.GetFont(0).ok()
+        };
+        let font = font();
+        move |c| font.as_ref().is_none_or(|f| unsafe { f.HasCharacter(c as u32) }.is_ok_and(|b| b.as_bool()))
+    }
     /// Texts that were drawn since the last call and had to be cut. Nothing is collected before the first one.
     pub fn cut(&self) -> Vec<String> {
         self.cut.replace(Some(Default::default())).into_iter().flatten().collect()
@@ -636,6 +649,22 @@ impl<'a> Painter<'a> {
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measured(s, size, weight, None, self.zero()).0
+    }
+    /// An emoji or symbol from Segoe UI Emoji, centred in `a`.
+    pub fn emoji(&self, s: &str, a: Rect, size: f32, col: Color) {
+        if !self.sees(a) {
+            return;
+        }
+        let Some(b) = self.brush(col) else { return };
+        unsafe {
+            let sh = &self.gfx.shared;
+            let a = self.at(a);
+            let Ok(f) = sh.format(size, 400, Align::Center, false, false, false) else { return };
+            let utf: Vec<u16> = s.encode_utf16().collect();
+            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            let _ = l.SetFontFamilyName(h!("Segoe UI Emoji"), DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, self.how(D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP));
+        }
     }
     /// How high the text gets when it is broken into lines of this width.
     pub fn height(&self, s: &str, size: f32, weight: u16, w: f32) -> f32 {

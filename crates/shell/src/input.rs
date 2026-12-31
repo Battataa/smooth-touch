@@ -242,6 +242,7 @@ impl App {
             Grab::None => {
                 self.point(n, Some((x, y)));
                 self.point_clip();
+                self.point_emoji();
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
@@ -1643,6 +1644,7 @@ impl App {
         } else {
             self.point(n, Some((x, y)));
             self.point_clip();
+            self.point_emoji();
         }
     }
     /// The wheel over an app of the bar.
@@ -1725,6 +1727,7 @@ impl App {
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start if self.st.start_folder.is_some() => None,
+            What::Start if self.st.emoji.is_some() => Some(Field::Emoji),
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
@@ -1883,6 +1886,7 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Emoji => self.find_emojis(),
             Field::AccentHex => {
                 let t = self.st.draft(f).to_string();
                 if let Some(col) = smooth_core::color::Color::parse(&t) {
@@ -1920,6 +1924,7 @@ impl App {
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
             VK_ESCAPE if menu => return self.leave_menu(),
+            _ if self.emoji_key(k, ctrl) => return,
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
                     self.st.drafts.remove(&Field::FolderName);

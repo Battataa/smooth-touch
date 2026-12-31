@@ -8,8 +8,8 @@ use smooth_core::i18n::tr;
 use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
 
-const PAD: f32 = 18.0;
-const FIELD: f32 = 48.0;
+pub const PAD: f32 = 18.0;
+pub const FIELD: f32 = 48.0;
 const TILE: f32 = 92.0;
 const COLUMN: f32 = 604.0 / 6.0;
 pub const ICON_SIZE: f32 = 40.0;
@@ -112,6 +112,9 @@ fn shown_height(st: &State) -> f32 {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    if st.emoji.is_some() {
+        return super::emoji::size(st, ctx);
+    }
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
@@ -153,7 +156,11 @@ fn cut(st: &State, a: &mut Rect, near: bool, h: f32, gap: f32) -> Rect {
 /// The search, which stays while the rest makes way for the results.
 pub fn field(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
-    let r = cut(ui.st, &mut a, true, FIELD, 0.0);
+    let mut r = cut(ui.st, &mut a, true, FIELD, 0.0);
+    if let Some(e) = &ui.st.emoji {
+        return super::emoji::draw_field(ui, r, e);
+    }
+    super::emoji::button(ui, &mut r, false);
     ui.field(r, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
 }
 
@@ -161,6 +168,9 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     cut(st, &mut a, true, FIELD, 12.0);
+    if let Some(e) = &st.emoji {
+        return super::emoji::draw(ui, a, e);
+    }
     if searching(st) {
         return results(ui, a);
     }
@@ -402,6 +412,9 @@ fn result_rows(ui: &mut Ui) {
     }
 }
 pub fn body(ui: &mut Ui) {
+    if let Some(e) = &ui.st.emoji {
+        return super::emoji::body(ui, e);
+    }
     if searching(ui.st) {
         return result_rows(ui);
     }
@@ -478,10 +491,9 @@ fn list(ui: &mut Ui, mut a: Rect) {
     }
 }
 
-fn results(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+pub fn keys(ui: &Ui, mut foot: Rect, hints: &[(&str, &str)]) -> Rect {
+    let c = ui.c;
+    for (key, what) in hints {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.plate(k, 6.0, c.track);
@@ -490,6 +502,13 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let w = ui.p.measure(what, 11.5, 400) + 18.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
+    foot
+}
+
+fn results(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let foot = a.cut_bottom(20.0);
+    keys(ui, foot, &[("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))]);
     a.cut_bottom(12.0);
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);

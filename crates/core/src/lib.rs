@@ -17,6 +17,7 @@ pub mod discord;
 pub mod download;
 pub mod downloads;
 pub mod edit;
+pub mod emoji;
 pub mod fan;
 pub mod feeds;
 pub mod finger;
