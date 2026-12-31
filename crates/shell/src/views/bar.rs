@@ -867,25 +867,23 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Vpn => {
             use smooth_platform::nordvpn::State as NordConn;
             let (state, _, code) = super::vpn::effective(st);
-            let col = match state {
-                NordConn::Connected => c.good,
-                NordConn::Connecting => c.accent,
-                NordConn::Disconnected => c.dim,
-            };
             let tip = format!("NordVPN · {}", super::vpn::detail(st));
             f.gap(EDGE);
             chunk(f, st, "NordVPN", super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
-                f.add(18.0, |ui, r| ui.p.icon(g::SHIELD, r, 15.0, col));
-                if !f.down {
-                    let tag = match state {
-                        NordConn::Connected if !code.is_empty() => code.as_str(),
-                        NordConn::Connecting if !code.is_empty() => code.as_str(),
-                        NordConn::Connecting => "…",
-                        _ => "VPN",
-                    };
-                    f.step(5.0);
-                    f.text(tag, 12.5, 600, if state == NordConn::Disconnected { c.dim } else { c.text });
-                }
+                f.add(24.0, |ui, r| {
+                    if state != NordConn::Disconnected && !code.is_empty() {
+                        super::flags::draw(ui, r, &code);
+                        let dot_col = if state == NordConn::Connected { ui.c.good } else { ui.c.accent };
+                        let fr = r.center(20.0, 14.0);
+                        let (dx, dy) = (fr.right() - 1.0, fr.bottom() - 1.0);
+                        let halo = if ui.c.dark { smooth_core::color::rgb(0x14161D).alpha(0.88) } else { Color::WHITE.alpha(0.92) };
+                        ui.p.circle(dx, dy, 3.6, halo);
+                        ui.p.circle(dx, dy, 2.3, dot_col);
+                    } else {
+                        let col = if state == NordConn::Connecting { ui.c.accent } else { ui.c.dim };
+                        super::vpn::draw_vpn_mark(ui, r, col);
+                    }
+                });
             });
             if let Some(ui) = &mut f.ui {
                 if let Some(s) = ui.out.spots.last_mut() {

@@ -1122,7 +1122,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
     ui.p.unclip();
 
     if drawn {
-        ui.p.stroke(r, 2.5, 0.75, if c.dark { Color::WHITE.alpha(0.20) } else { Color::BLACK.alpha(0.16) });
+        ui.p.stroke(r, 2.5, 0.5, if c.dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.10) });
     } else {
         ui.p.fill(r, 3.0, c.well);
         ui.p.stroke(r, 3.0, 0.7, c.line.alpha(0.45));

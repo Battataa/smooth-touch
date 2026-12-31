@@ -91,16 +91,21 @@ fn draw_flag(ui: &mut Ui, box_r: Rect, code: &str) {
     super::flags::draw(ui, box_r, code);
 }
 
-/// Frosted glass capsule matching macOS Control Center / Apple Maps overlays.
+/// Minimalist NordVPN mountain-in-ring vector emblem (replaces the hollow outline shield).
+pub fn draw_vpn_mark(ui: &mut Ui, box_r: Rect, col: Color) {
+    let (cx, cy) = (box_r.cx(), box_r.cy());
+    ui.p.ring(cx, cy, 7.2, 1.35, 1.0, col, Color::BLACK.alpha(0.0));
+    ui.p.fill_poly(&[(cx - 4.8, cy + 3.4), (cx - 1.9, cy - 1.4), (cx - 0.3, cy + 0.9), (cx + 1.5, cy - 2.6), (cx + 4.8, cy + 3.4), (cx, cy + 4.5)], col);
+}
+
+/// Borderless frosted glass surface matching native macOS Control Center / Smooth Liquid Glass.
 fn glass_capsule(ui: &Ui, r: Rect, radius: f32, tint: Option<Color>) {
     let c = ui.c;
-    let bg = if c.dark { rgb(0x171920).alpha(0.76) } else { Color::WHITE.alpha(0.78) };
+    let bg = if c.dark { rgb(0x14161D).alpha(0.62) } else { Color::WHITE.alpha(0.68) };
     ui.p.fill(r, radius, bg);
     if let Some(t) = tint {
-        ui.p.fill(r, radius, t.alpha(if c.dark { 0.11 } else { 0.08 }));
+        ui.p.fill(r, radius, t.alpha(if c.dark { 0.12 } else { 0.09 }));
     }
-    let rim = if c.dark { Color::WHITE.alpha(0.14) } else { Color::BLACK.alpha(0.10) };
-    ui.p.stroke(r, radius, 0.85, rim);
 }
 
 fn entries(st: &State) -> Vec<Entry> {
@@ -403,7 +408,7 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     if !active_code.is_empty() && state != NordConn::Disconnected {
         draw_flag(ui, badge, active_code);
     } else {
-        ui.p.icon(g::SHIELD, badge, 14.5, active_tint);
+        draw_vpn_mark(ui, badge, active_tint);
     }
     hq.cut_left(10.0);
 
@@ -423,10 +428,11 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     ui.text(&title_str, rect(hq.x, hq.y + 1.0, hq.w, 18.0), 13.0, 600, c.text);
     ui.text(&sub_str, rect(hq.x, hq.y + 19.0, hq.w, 14.5), 11.0, 400, if state == NordConn::Connected { c.good } else { c.dim });
 
-    // Floating frosted Region Zoom switcher cleanly positioned above the bottom status pill.
+    // Floating borderless Region Zoom switcher cleanly positioned above the bottom status pill.
     let seg_w = 388.0f32.min(right.w - 24.0);
     let seg_r = rect(right.right() - seg_w - 14.0, right.bottom() - 88.0, seg_w, 28.0);
-    glass_capsule(ui, seg_r, 14.0, None);
+    let seg_bg = if c.dark { rgb(0x14161D).alpha(0.50) } else { Color::WHITE.alpha(0.60) };
+    ui.p.fill(seg_r, 14.0, seg_bg);
     let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == Some(r), Act::NordRegion(r))).collect();
     ui.segments(seg_r, &segs);
 

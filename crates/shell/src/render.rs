@@ -581,7 +581,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 country: if us {
                     "United States"
                 } else if af {
-                    "South Africa"
+                    "Morocco"
                 } else {
                     "Switzerland"
                 }
@@ -589,7 +589,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 code: if us {
                     "US"
                 } else if af {
-                    "ZA"
+                    "MA"
                 } else {
                     "CH"
                 }
@@ -597,7 +597,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 city: if us {
                     "Boston"
                 } else if af {
-                    "Johannesburg"
+                    "Rabat"
                 } else {
                     "Zurich"
                 }
@@ -605,7 +605,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 server: if us {
                     "United States #412"
                 } else if af {
-                    "South Africa #114"
+                    "Morocco #28"
                 } else {
                     "Switzerland #101"
                 }
@@ -615,14 +615,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 lat: if us {
                     42.36
                 } else if af {
-                    -26.20
+                    33.97
                 } else {
                     47.37
                 },
                 lon: if us {
                     -71.06
                 } else if af {
-                    28.05
+                    -6.85
                 } else {
                     8.54
                 },
