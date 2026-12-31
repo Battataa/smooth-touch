@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Smooth no longer starts with Windows as administrator. Whoever had it that way is moved to the usual start, with no question from Windows. While a program that runs as administrator is in front, its keys may not reach Smooth; to have that back, start Smooth with "Run as administrator".
 - A click on the media player opens the browser tab that is playing, not only the browser.
 - The address of an online calendar (.ics) is kept when you paste it and close the settings without pressing Enter.
 - Tray icons that came without a picture are asked for again, and so are those of programs without a window of their own. If Discord is still missing for you, please say so.
