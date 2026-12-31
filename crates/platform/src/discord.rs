@@ -3,9 +3,9 @@
 use crate::image::Pixels;
 use crate::util::process_path;
 use crate::{wins, Post};
-use smooth_core::discord::{self, Chat, Look, Voice};
-use std::collections::HashSet;
-use std::sync::mpsc::{channel, Sender};
+use smooth_core::discord::{self, Chat, Look, Rail, Voice};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -22,6 +22,8 @@ const CALL: &str = "rtc-channel";
 const LEAVE: &str = "rtc-disconnect";
 /// When pictures of the servers are taken once the window comes up, in milliseconds.
 const AFTER: [u64; 3] = [0, 1500, 6000];
+/// How soon to look again while the servers are being scrolled.
+const SCROLLING: Duration = Duration::from_millis(120);
 
 pub enum Cmd {
     /// How things are. Without `all` only the voice buttons, which is much less work for Discord.
@@ -47,6 +49,29 @@ struct Known {
     deafen: IUIAutomationElement,
 }
 
+/// One of the servers, to notice cheaply that they were scrolled.
+struct Spot {
+    server: IUIAutomationElement,
+    at: [i32; 3],
+}
+impl Spot {
+    fn new(server: IUIAutomationElement, window: HWND) -> Option<Spot> {
+        Some(Spot { at: Spot::of(&server, window)?, server })
+    }
+    /// Where it is within the window, and how high that is.
+    fn of(server: &IUIAutomationElement, window: HWND) -> Option<[i32; 3]> {
+        let mut w = RECT::default();
+        unsafe {
+            GetWindowRect(window, &mut w).ok()?;
+            let r = server.CurrentBoundingRectangle().ok()?;
+            Some([r.left - w.left, r.top - w.top, w.bottom - w.top])
+        }
+    }
+    fn moved(&self, window: HWND) -> bool {
+        Spot::of(&self.server, window) != Some(self.at)
+    }
+}
+
 pub fn start(post: Post<Answer>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -65,7 +90,19 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
         let mut good: HashSet<String> = HashSet::new();
         // When its window came to be seen, and how many pictures were taken since.
         let mut shown: Option<(Instant, usize)> = None;
-        while let Ok(mut c) = rx.recv() {
+        // All servers seen so far, and those in sight.
+        let (mut rail, mut sight): (Rail, Vec<String>) = Default::default();
+        let mut spot: Option<Spot> = None;
+        let mut moving = false;
+        // A chat of each server that was open, which leads back there.
+        let mut ways: HashMap<String, String> = HashMap::new();
+        loop {
+            let next = if moving { rx.recv_timeout(SCROLLING) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let mut c = match next {
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => Cmd::Look { all: false },
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             // An older question is not worth an answer, but what was pressed is always done.
             while let Cmd::Look { all } = c {
                 let Ok(next) = rx.try_recv() else { break };
@@ -81,12 +118,13 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
             let Some(window) = window() else {
                 known = None;
                 (voice, pressed, shown) = (Voice::default(), None, None);
+                (spot, moving) = (None, false);
                 last = Look::default();
                 post(Answer::Look(last.clone()));
                 continue;
             };
             if known.as_ref().is_some_and(|k| k.window != window) {
-                (known, shown) = (None, None);
+                (known, shown, spot) = (None, None, None);
             }
             // Discord begins to tell what is in its window only once somebody has asked.
             if known.is_none() {
@@ -114,7 +152,12 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                     all = true;
                 }
                 Cmd::Server(name) => {
-                    let _ = select(ui, window, &name);
+                    // One that is scrolled out of sight is not there to be pressed.
+                    if select(ui, window, &name).is_err() {
+                        if let Some(l) = ways.get(&name).and_then(|w| discord::link(w)) {
+                            crate::util::open(&l);
+                        }
+                    }
                     wins::activate(window.0 as isize);
                     std::thread::sleep(Duration::from_millis(300));
                     all = true;
@@ -123,7 +166,31 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
             let now = title(window);
             all |= now != titled;
             titled = now;
-            last = look(ui, window, &mut known, all, last);
+            let seen = unsafe { !IsIconic(window).as_bool() && IsWindowVisible(window).as_bool() };
+            let before = std::mem::replace(&mut moving, seen && spot.as_ref().is_some_and(|s| s.moved(window)));
+            // At once when it comes up, and again for what it had still to load.
+            let first = seen && {
+                let (since, n) = shown.get_or_insert((Instant::now(), 0));
+                let due = AFTER.get(*n).is_some_and(|ms| since.elapsed() >= Duration::from_millis(*ms));
+                *n += due as usize;
+                due
+            };
+            all |= moving || first;
+            let mut bar = vec![];
+            last = look(ui, window, &mut known, all.then_some(&mut bar), last);
+            if all {
+                let open = discord::title(&titled).map_or("", |t| t.1);
+                if let Some(b) = bar.first() {
+                    spot = Spot::new(b.0.clone(), window);
+                    sight = bar.iter().map(|b| b.3.name.clone()).collect();
+                }
+                let of = bar.first().map_or(0, |b| b.2);
+                rail.see(of, bar.into_iter().map(|b| (b.1, b.3)).collect(), open);
+                last.servers = rail.all();
+                if let Some(c) = last.chat.as_ref().filter(|c| !c.server.is_empty()) {
+                    ways.insert(c.server.clone(), c.path.clone());
+                }
+            }
             voice.heard(last.muted.zip(last.deaf), file.read());
             if pressed.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
                 voice.settle();
@@ -133,21 +200,17 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                 (last.muted, last.deaf) = voice.now().unzip();
             }
             post(Answer::Look(last.clone()));
-            if unsafe { IsIconic(window).as_bool() || !IsWindowVisible(window).as_bool() } {
+            if !seen {
                 shown = None;
                 continue;
             }
-            // At once when it comes up, and again for what it had still to load.
-            let (since, n) = shown.get_or_insert((Instant::now(), 0));
-            let first = AFTER.get(*n).is_some_and(|ms| since.elapsed() >= Duration::from_millis(*ms));
-            if first {
-                *n += 1;
-            }
-            let missing = last.servers.iter().any(|s| !good.contains(&s.name));
+            let missing = sight.iter().any(|s| !good.contains(s));
             let again = all && taken.is_none_or(|t| t.elapsed() > Duration::from_secs(if missing { 10 } else { 300 }));
-            if first || again {
+            // While they are scrolled past, and once they have come to rest.
+            let passing = (moving || before) && missing;
+            if first || again || passing {
                 taken = Some(Instant::now());
-                let v = pictures(ui, window, &mut good).unwrap_or_default();
+                let v = pictures(ui, window, &mut good, moving, passing && !first).unwrap_or_default();
                 if !v.is_empty() {
                     post(Answer::Pictures(v));
                 }
@@ -200,8 +263,8 @@ impl Saved {
     }
 }
 /// The pictures of the servers, out of the picture of the window. A number that lies on one spoils it a little, so another is
-/// taken once that is gone.
-fn pictures(ui: &IUIAutomation, window: HWND, good: &mut HashSet<String>) -> Result<Vec<(String, Pixels)>> {
+/// taken once that is gone, and so is one taken while they are `moving`. With `new` only those without a good one are taken.
+fn pictures(ui: &IUIAutomation, window: HWND, good: &mut HashSet<String>, moving: bool, new: bool) -> Result<Vec<(String, Pixels)>> {
     unsafe {
         if IsIconic(window).as_bool() || !IsWindowVisible(window).as_bool() {
             return Ok(vec![]);
@@ -218,15 +281,20 @@ fn pictures(ui: &IUIAutomation, window: HWND, good: &mut HashSet<String>) -> Res
                 at.push((discord::server(&e.CachedName()?.to_string(), false), e.CachedBoundingRectangle()?));
             }
         }
+        let spot = if found.Length()? > 0 { Spot::new(found.GetElement(0)?, window) } else { None };
         let side = at.iter().map(|a| a.1.bottom - a.1.top).max().unwrap_or(0);
         let Some((all, bgra)) = crate::wallpaper::capture_window(window) else { return Ok(vec![]) };
+        // They were scrolled in the meantime, so nothing is where it was.
+        if spot.is_none_or(|s| s.moved(window)) {
+            return Ok(vec![]);
+        }
         let (w, h) = (all.right - all.left, all.bottom - all.top);
         let mut out = vec![];
         for (s, r) in at {
             let (x, y) = ((r.left + r.right - side) / 2 - all.left, r.top - all.top);
             let clean = s.mentions == 0;
             // One that is cut off at the end of the list is not whole.
-            if side < 16 || r.bottom - r.top != side || x < 0 || y < 0 || x + side > w || y + side > h || (!clean && good.contains(&s.name)) {
+            if side < 16 || r.bottom - r.top != side || x < 0 || y < 0 || x + side > w || y + side > h || ((new || !clean) && good.contains(&s.name)) {
                 continue;
             }
             let mut p = Pixels { w: side as u32, h: side as u32, bgra: Vec::with_capacity((side * side * 4) as usize) };
@@ -238,7 +306,7 @@ fn pictures(ui: &IUIAutomation, window: HWND, good: &mut HashSet<String>) -> Res
             if p.bgra.as_chunks::<4>().0.iter().all(|c| *c == p.bgra[..4]) {
                 continue;
             }
-            if clean {
+            if clean && !moving {
                 good.insert(s.name.clone());
             }
             out.push((s.name, p));
@@ -281,7 +349,7 @@ fn find(ui: &IUIAutomation, window: HWND) -> Result<Known> {
     Ok(Known { window, mute, deafen })
 }
 
-fn look(ui: &IUIAutomation, window: HWND, known: &mut Option<Known>, all: bool, last: Look) -> Look {
+fn look(ui: &IUIAutomation, window: HWND, known: &mut Option<Known>, all: Option<&mut Bar>, last: Look) -> Look {
     let voice = |k: &Known| Some((state(&k.mute)?, state(&k.deafen)?));
     let mut now = known.as_ref().and_then(voice);
     if now.is_none() {
@@ -289,21 +357,23 @@ fn look(ui: &IUIAutomation, window: HWND, known: &mut Option<Known>, all: bool, 
         now = known.as_ref().and_then(voice);
     }
     let mut l = Look { there: true, muted: now.map(|n| n.0), deaf: now.map(|n| n.1), ..last };
-    if all {
+    if let Some(all) = all {
         if let Ok((servers, call, chat)) = lists(ui, window) {
-            (l.servers, l.call, l.chat) = (servers, call, chat);
+            (*all, l.call, l.chat) = (servers, call, chat);
         }
     }
     l
 }
-type Lists = (Vec<discord::Server>, Option<String>, Option<Chat>);
+/// The servers in sight, each with its place and how many there are.
+type Bar = Vec<(IUIAutomationElement, u32, u32, discord::Server)>;
+type Lists = (Bar, Option<String>, Option<Chat>);
 /// Everything in one question, with the answers along with it.
 fn lists(ui: &IUIAutomation, window: HWND) -> Result<Lists> {
     unsafe {
         let ids = [SERVER, CHANNEL, CALL].iter().map(|id| ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(*id))).collect::<Result<Vec<_>>>()?;
         let any = ui.CreateOrCondition(&ui.CreateOrCondition(&ids[0], &ids[1])?, &ids[2])?;
         let ask = ui.CreateCacheRequest()?;
-        for p in [UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_ValueValuePropertyId, UIA_SelectionItemIsSelectedPropertyId] {
+        for p in [UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_ValueValuePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_PositionInSetPropertyId, UIA_SizeOfSetPropertyId] {
             ask.AddProperty(p)?;
         }
         let found = ui.ElementFromHandle(window)?.FindAllBuildCache(TreeScope_Descendants, &any, &ask)?;
@@ -314,7 +384,12 @@ fn lists(ui: &IUIAutomation, window: HWND) -> Result<Lists> {
             let e = found.GetElement(i)?;
             let name = e.CachedName()?.to_string();
             match e.CachedAutomationId()?.to_string().as_str() {
-                SERVER => servers.push(discord::server(&name, e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false))),
+                SERVER => {
+                    let number = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| i32::try_from(&v).ok()).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                    let here = e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
+                    let (place, of) = (number(UIA_PositionInSetPropertyId), number(UIA_SizeOfSetPropertyId));
+                    servers.push((e, place, of, discord::server(&name, here)));
+                }
                 CALL => call = Some(name),
                 _ => {
                     let Some((is, server)) = open.filter(|(n, _)| chat.is_none() && n.trim_start_matches(['#', '@']) == discord::channel(&name)) else { continue };
@@ -383,21 +458,22 @@ mod tests {
             known = known.or_else(|| until(8, 120, || find(&ui, w).ok()));
             println!("found {} after {:?}", known.is_some(), t.elapsed());
             let t = Instant::now();
-            let v = pictures(&ui, w, &mut HashSet::new()).unwrap();
+            let v = pictures(&ui, w, &mut HashSet::new(), false, false).unwrap();
             println!("pictures {} of {:?} in {:?}, saved {:?}", v.len(), v.first().map(|p| &p.1), t.elapsed(), Saved::default().read());
             for (all, wait) in [(true, 0), (false, 0), (false, 8000), (true, 0), (false, 15000), (true, 0)] {
                 std::thread::sleep(Duration::from_millis(wait));
                 let t = std::time::Instant::now();
-                let l = look(&ui, w, &mut known, all, Look::default());
+                let mut bar = vec![];
+                let l = look(&ui, w, &mut known, all.then_some(&mut bar), Look::default());
                 println!(
                     "all {all} {:?}: muted {:?} deaf {:?} call {} servers {} unread {} here {} chat {}",
                     t.elapsed(),
                     l.muted,
                     l.deaf,
                     l.call.is_some(),
-                    l.servers.len(),
-                    l.servers.iter().filter(|s| s.unread).count(),
-                    l.servers.iter().filter(|s| s.here).count(),
+                    bar.len(),
+                    bar.iter().filter(|s| s.3.unread).count(),
+                    bar.iter().filter(|s| s.3.here).count(),
                     l.chat.is_some()
                 );
             }

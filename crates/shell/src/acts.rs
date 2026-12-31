@@ -177,7 +177,19 @@ impl App {
             Act::Playing(id) => {
                 let own: Vec<(isize, &str)> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| (w.hwnd, w.title.as_str())).collect();
                 let song = self.st.track.as_ref().map_or("", |t| &t.title);
-                self.bring(&id, smooth_core::tasks::playing(song, &own, self.st.active));
+                let window = smooth_core::tasks::playing(song, &own, self.st.active);
+                // The page may be in a tab that is not in front, and then no window names it.
+                let behind = window.filter(|_| !song.is_empty() && !own.iter().any(|w| smooth_core::tasks::names(w.1, song)));
+                if let Some(w) = behind {
+                    let (all, song): (Vec<isize>, _) = (own.iter().map(|w| w.0).collect(), song.to_string());
+                    let small: Vec<isize> = self.st.wins.iter().filter(|w| w.minimized && all.contains(&w.hwnd)).map(|w| w.hwnd).collect();
+                    self.expect();
+                    self.close(false);
+                    self.poke(&self.st.icon_of(&id, w), Poke::Hop(STEP));
+                    util::thread("tab", move || smooth_platform::tabs::go(&all, &small, w, &song));
+                } else {
+                    self.bring(&id, window);
+                }
             }
             Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),

@@ -1,4 +1,5 @@
 //! What Discord's window says, taken apart: its servers, its chats and the voice buttons.
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Server {
@@ -25,6 +26,48 @@ pub struct Look {
     pub call: Option<String>,
     pub servers: Vec<Server>,
     pub chat: Option<Chat>,
+}
+
+/// The bar of servers. Discord builds only the part of it that is to be seen, so what was seen before is kept, each at its place.
+#[derive(Default)]
+pub struct Rail {
+    at: BTreeMap<u32, Server>,
+    of: u32,
+}
+impl Rail {
+    /// What is to be seen now, each with its place, counted from 1, out of `of`. `open` is the server that is open.
+    pub fn see(&mut self, of: u32, mut seen: Vec<(u32, Server)>, open: &str) {
+        if seen.is_empty() {
+            return;
+        }
+        // Discord of old says no places.
+        if of == 0 || seen.iter().any(|s| s.0 == 0) {
+            self.at.clear();
+            (1..).zip(&mut seen).for_each(|(n, s)| s.0 = n);
+        }
+        let old = std::mem::take(&mut self.at);
+        // Where those that are still there were before: whoever came or went moved the others along.
+        let moved: Vec<(u32, u32)> = old.iter().filter_map(|(p, o)| Some((*p, seen.iter().find(|s| s.1.name == o.name)?.0))).collect();
+        // None of them, and another number: that is another account.
+        if !moved.is_empty() || self.of == of {
+            for (p, mut s) in old {
+                if seen.iter().any(|n| n.1.name == s.name) {
+                    continue;
+                }
+                let by = moved.iter().min_by_key(|m| m.0.abs_diff(p)).map_or(0, |m| m.1 as i64 - m.0 as i64);
+                let Ok(to) = u32::try_from(p as i64 + by) else { continue };
+                if (1..=of).contains(&to) {
+                    s.here = s.name == open;
+                    self.at.insert(to, s);
+                }
+            }
+        }
+        self.at.extend(seen);
+        self.of = of;
+    }
+    pub fn all(&self) -> Vec<Server> {
+        self.at.values().cloned().collect()
+    }
 }
 
 /// Whether the user is muted and deafened. Two places tell of it, and each can lag behind: Discord's window says nothing new while
@@ -187,6 +230,32 @@ mod tests {
         let f = |m, d| saved(&format!(r#"{{"x":"1","libdiscord.voice.self_mute_deaf":"{{\"mute\":{m},\"deaf\":{d}}}"}}"#));
         assert_eq!((f(false, false), f(true, false), f(false, true)), (Some((false, false)), Some((true, false)), Some((true, true))));
         assert_eq!((saved(""), saved("{}"), saved(r#"{"libdiscord.voice.self_mute_deaf":"{"}"#)), (None, None, None));
+    }
+    #[test]
+    fn servers_stay_in_order_when_they_scroll_out_of_sight() {
+        let v = |from: u32, names: &str| names.chars().zip(from..).map(|(c, p)| (p, Server { name: c.into(), ..Default::default() })).collect::<Vec<_>>();
+        let names = |r: &Rail| r.all().iter().map(|s| s.name.clone()).collect::<String>();
+        let mut r = Rail::default();
+        r.see(8, v(1, "abc"), "");
+        r.see(8, v(6, "fgh"), "a");
+        assert_eq!(names(&r), "abcfgh", "those between were never seen");
+        assert!(r.all()[0].here);
+        r.see(8, v(3, "cdef"), "d");
+        assert_eq!(names(&r), "abcdefgh");
+        assert!(!r.all()[0].here);
+        r.see(8, vec![], "");
+        assert_eq!(names(&r), "abcdefgh", "a page without the bar says nothing");
+        // One is new at the top, and then one of those out of sight is gone.
+        r.see(9, v(1, "xab"), "");
+        assert_eq!(names(&r), "xabcdefgh");
+        r.see(8, v(5, "efgh"), "");
+        r.see(8, v(1, "xacd"), "");
+        assert_eq!(names(&r), "xacdefgh");
+        r.see(3, v(1, "pq"), "");
+        assert_eq!(names(&r), "pq", "another account");
+        r.see(0, v(0, "ab"), "");
+        r.see(0, v(0, "bc"), "");
+        assert_eq!(names(&r), "bc", "without places only what is to be seen");
     }
     #[test]
     fn the_newest_chat_is_first_and_there_once() {

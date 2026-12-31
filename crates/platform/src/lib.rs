@@ -39,6 +39,7 @@ pub mod speech;
 pub mod sqlite;
 pub mod stats;
 pub mod steam;
+pub mod tabs;
 pub mod taskbar;
 pub mod tray;
 pub mod util;
