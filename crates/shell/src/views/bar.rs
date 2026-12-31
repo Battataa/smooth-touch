@@ -2,7 +2,8 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_compose::parts::Growth;
+use smooth_compose::parts::{Growth, Sung};
+use smooth_compose::reading::reads_rtl;
 use smooth_compose::Align;
 use smooth_core::agents::{Maker, Phase};
 use smooth_core::battery::{self, Peripheral};
@@ -1628,22 +1629,50 @@ fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
 }
 
 /// How wide the words of a song may be. One width for all of them, or the neighbours would move with every line.
-const LYRIC: f32 = 300.0;
+const LYRIC: f32 = 440.0;
 /// Whether the pill shows the words of the song.
 pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
+/// The words of the line that are still to come.
+pub fn unsung(text: Color) -> Color {
+    text.alpha(text.a * 0.45)
+}
+/// How the words of a line light up that begins `left` from the left and has `room` in all. `None` if it lights up as a whole.
+pub fn by_word(ui: &Ui, t: &smooth_platform::media::Track, l: &smooth_core::lyrics::Line, size: f32, left: f32, room: f32) -> Option<Sung> {
+    if l.words.is_empty() || !ui.st.moves() || ui.st.saving() || reads_rtl(&l.text) {
+        return None;
+    }
+    let (mut steps, mut x) = (vec![], left);
+    for w in &l.words {
+        steps.push((w.from, x));
+        x = (left + ui.p.measure(&l.text[..w.end], size, 600)).min(room);
+        steps.push((w.to, x));
+    }
+    let mut sung = Sung { steps, lit: ui.c.text, at: t.at, position: t.position };
+    if !t.playing {
+        // It stays as far as it was sung.
+        let far = sung.reached(t.at).max(left);
+        sung.steps = vec![(0.0, left), (0.0, far)];
+    }
+    Some(sung)
+}
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect, off: f32) {
-    let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
+    let sings = st.line().and_then(|i| st.lyrics.as_ref()?.get(i)).filter(|l| !l.text.is_empty());
+    let line = sings.map(|l| l.text.as_str());
     let song = [t.title.as_str(), t.artist.as_str()];
     let (line, below) = match line {
         Some(l) => (l, song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
         None => (song[0], song[1].to_string()),
     };
     // A long line is written smaller before it is cut short.
-    let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
+    let size = [14.5, 13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
     let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
-    ui.out.verse = Some((high.offset(0.0, off), line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
+    // Word by word, as far as they are timed. What is read from right to left lights up as a whole.
+    let left = ((high.w - ui.p.measure(line, size, 600)) / 2.0).max(0.0);
+    ui.out.sung = (off == 0.0).then(|| sings.and_then(|l| by_word(ui, t, l, size, left, high.w))).flatten();
+    let color = if ui.out.sung.is_none() { ui.c.text } else { unsung(ui.c.text) };
+    ui.out.verse = Some((high.offset(0.0, off), line.into(), Ui::style(size, 600, color, Align::Center)));
     ui.center(&below, rect(r.x, 24.0 + off, r.w, 15.0), 11.0, 400, ui.c.dim);
 }
 /// The words of the pill on their way up and out, to make room for the keys.
@@ -1812,7 +1841,7 @@ fn tells(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             // While they are there the pill stays as wide as it was, or they would run away from the pointer with the next song.
             let shown = match keys {
                 Some(k) => (k.width - from - 56.0).max(0.0),
-                None if singing(st) => LYRIC.min(ctx.w * 0.16),
+                None if singing(st) => LYRIC.min(ctx.w * 0.23),
                 None => shown,
             };
             let up = keys.map_or(0.0, |k| k.up);

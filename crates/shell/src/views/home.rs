@@ -530,8 +530,20 @@ pub fn body(ui: &mut Ui) {
                 if seek {
                     ui.spot(r.inset(0.0, 1.0), words, 10.0, Act::Seek(l.at));
                 }
-                let (size, weight, color) = if now == Some(i) { (14.5, 600, c.text) } else { (13.5, 400, c.dim) };
-                ui.text(words, r.inset(12.0, 0.0), size, weight, color);
+                let r = r.inset(12.0, 0.0);
+                if now != Some(i) {
+                    ui.text(words, r, 13.5, 400, c.dim);
+                    continue;
+                }
+                let size = [16.0, 15.0, 14.5].into_iter().find(|s| ui.p.measure(words, *s, 600) <= r.w).unwrap_or(13.5);
+                // On a page that is read from right to left the line is on the other side.
+                match st.music().filter(|_| !st.rtl).and_then(|t| super::bar::by_word(ui, t, l, size, 0.0, r.w)) {
+                    Some(sung) => {
+                        ui.out.sung = Some(sung);
+                        ui.out.verse = Some((r, words.into(), Ui::style(size, 600, super::bar::unsung(c.text), Align::Left)));
+                    }
+                    None => ui.text(words, r, size, 600, c.text),
+                }
             }
         }
         Tab::Notes => {

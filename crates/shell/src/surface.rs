@@ -101,6 +101,9 @@ impl Drop for DragIcon {
     }
 }
 
+/// Where a line is, what it says in which colour, when its words are sung, and what shows it.
+type Line = (Rect, String, Vec<(f64, f32)>, Verse);
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -116,6 +119,8 @@ struct Body {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    /// The line of a song that is being sung, and how its words light up.
+    verse: Option<Line>,
     /// The mark that shows how far down the list is.
     thumb: SpriteVisual,
     /// The pointer is at it, so it stays in sight and can be dragged.
@@ -172,6 +177,7 @@ impl Body {
             ring: None,
             focus: None,
             caret: None,
+            verse: None,
             thumb,
             held: false,
             last_mark: None,
@@ -275,6 +281,24 @@ impl Body {
                     kids.Remove(&c.visual)?;
                 }
             }
+        }
+        let line = self.out.verse.clone().zip(self.out.sung.as_ref());
+        let same = |v: &Line| line.as_ref().is_some_and(|((r, t, s), sung)| v.0 == *r && v.1 == format!("{t}\n{:?}", s.color) && v.2 == sung.steps);
+        if !self.verse.as_ref().is_some_and(same) {
+            if let Some(v) = self.verse.take() {
+                kids.Remove(&v.3.visual)?;
+            }
+        }
+        match (line, &mut self.verse) {
+            // Somebody may have jumped to another place in the song.
+            (Some((_, sung)), Some(v)) => v.3.follow(cx.gfx, k, sung)?,
+            (Some(((r, t, s), sung)), None) => {
+                let mut v = Verse::new(cx.gfx, px(r, k))?;
+                v.show(cx.gfx, k, &t, s, Some(sung), false, None, Duration::ZERO)?;
+                kids.InsertAtTop(&v.visual)?;
+                self.verse = Some((r, format!("{t}\n{:?}", s.color), sung.steps.clone(), v));
+            }
+            (None, _) => {}
         }
         Ok(())
     }
@@ -1057,10 +1081,14 @@ impl Page {
                 }
                 // Another theme writes the same words anew.
                 let now = format!("{t}\n{:?}", s.color);
+                let sung = self.out.sung.as_ref();
                 if let Some(v) = self.verse.as_mut().filter(|v| v.1 != now) {
                     let (on, time) = cx.motion.verse();
-                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
+                    v.2.show(cx.gfx, k, &t, s, sung, cx.st.rtl, on, time)?;
                     v.1 = now;
+                } else if let (Some(v), Some(s)) = (&mut self.verse, sung) {
+                    // Somebody may have jumped to another place in the song.
+                    v.2.follow(cx.gfx, k, s)?;
                 }
             }
             None => {

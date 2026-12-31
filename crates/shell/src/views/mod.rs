@@ -452,7 +452,7 @@ mod tests {
         st.keys = Some(Keys { monitor: 1, width: 200.0, hold: false, up: 0.5, leaves: false });
         assert_eq!((change(&plain, &pill(&st, 1)), change(&plain, &pill(&st, 2))), (Change::InPlace, Change::InPlace));
         // The words take the place of the title, and that of the next line is no news.
-        let line = |at| smooth_core::lyrics::Line { at, text: "La".into() };
+        let line = |at| smooth_core::lyrics::Line { at, text: "La".into(), words: vec![] };
         st.lyrics = Some([line(0.0), line(1.0)].into());
         let words = pill(&st, 2);
         assert_eq!((change(&plain, &words), change(&words, &pill(&st, 1))), (Change::Content, Change::InPlace));

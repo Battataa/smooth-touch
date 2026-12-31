@@ -93,7 +93,8 @@ impl PartialEq for Track {
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek)
             && (self.shuffle, self.repeat, self.can_shuffle, self.can_repeat) == (o.shuffle, o.repeat, o.can_shuffle, o.can_repeat)
             && (self.source, self.sources) == (o.source, o.sources)
-            && (self.now() - o.now()).abs() < 1.5
+            // The words of a song are to come when they are sung.
+            && (self.now() - o.now()).abs() < 0.15
     }
 }
 

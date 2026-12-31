@@ -324,10 +324,92 @@ impl Marquee {
     }
 }
 
+/// When the words of a line are sung, and where in the song we are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sung {
+    /// At these seconds of the song it is sung up to so many DIPs from the left. Both only go up.
+    pub steps: Vec<(f64, f32)>,
+    pub lit: Color,
+    /// The song was at `position` then, and has been playing since.
+    pub at: Instant,
+    pub position: f64,
+}
+impl Sung {
+    fn now(&self, now: Instant) -> f64 {
+        self.position + now.saturating_duration_since(self.at).as_secs_f64()
+    }
+    /// How far it is sung.
+    pub fn reached(&self, now: Instant) -> f32 {
+        let t = self.now(now);
+        let i = self.steps.partition_point(|s| s.0 <= t);
+        match (i.checked_sub(1).map(|i| self.steps[i]), self.steps.get(i)) {
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0)) as f32,
+            (Some(a), None) => a.1,
+            (None, _) => 0.0,
+        }
+    }
+}
+/// The lit copy of a line, seen as far as it is sung. The compositor moves its soft edge along.
+struct Lit {
+    _text: Layer,
+    edge: CompositionLinearGradientBrush,
+    /// Where the song was, by which the edge moves.
+    clock: (Instant, f64),
+}
+impl Lit {
+    /// How wide the edge is.
+    const SOFT: f32 = 14.0;
+    /// Laid over `under`, with which it moves and fades.
+    #[allow(clippy::too_many_arguments)]
+    fn new(gfx: &Rc<Gfx>, under: &Layer, (w, h): (f32, f32), scale: f32, text: &str, style: TextStyle, rtl: bool, sung: &Sung) -> Result<Lit> {
+        let c = &gfx.compositor;
+        let line = gfx.layer()?;
+        line.paint(w, h, scale, |p| {
+            p.mirror(rtl);
+            p.text(text, p.area(), TextStyle { color: sung.lit, ..style })
+        })?;
+        let edge = c.CreateLinearGradientBrush()?;
+        edge.SetMappingMode(CompositionMappingMode::Absolute)?;
+        edge.SetStartPoint(v2(0.0, 0.0))?;
+        edge.SetEndPoint(v2(Self::SOFT * scale, 0.0))?;
+        for (at, a) in [(0.0, 1.0), (1.0, 0.0)] {
+            edge.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
+        }
+        let b = c.CreateMaskBrush()?;
+        b.SetSource(line.brush())?;
+        b.SetMask(&edge)?;
+        line.visual.SetBrush(&b)?;
+        under.visual.Children()?.InsertAtTop(&line.visual)?;
+        let lit = Lit { _text: line, edge, clock: (sung.at, sung.position) };
+        lit.run(gfx, scale, sung)?;
+        Ok(lit)
+    }
+    fn run(&self, gfx: &Gfx, scale: f32, sung: &Sung) -> Result<()> {
+        let now = Instant::now();
+        // All of the edge is past the last word at the end, and none of it on the first one before that is sung.
+        let (first, last) = (sung.steps.first().map_or(0.0, |s| s.1), sung.steps.last().map_or(0.0, |s| s.1));
+        let place = |x: f32| (x - Self::SOFT * (1.0 - (x - first) / (last - first).max(1.0)).clamp(0.0, 1.0)) * scale;
+        let (t, x) = (sung.now(now), place(sung.reached(now).max(first)));
+        let left = sung.steps.last().map_or(0.0, |s| s.0) - t;
+        if left < 0.02 {
+            return put(&self.edge, h!("Offset.X"), place(last));
+        }
+        let c = &gfx.compositor;
+        let (a, linear) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+        a.InsertKeyFrame(0.0, x)?;
+        for s in sung.steps.iter().filter(|s| s.0 > t) {
+            a.InsertKeyFrameWithEasingFunction((((s.0 - t) / left) as f32).min(1.0), place(s.1), &linear)?;
+        }
+        a.SetDuration(span(Duration::from_secs_f64(left)))?;
+        self.edge.StartAnimation(h!("Offset.X"), &a)
+    }
+}
+
 /// One line of text that gives way to the next: the old one rises and fades while the new one comes up into its place.
 pub struct Verse {
     pub visual: ContainerVisual,
     line: Option<Layer>,
+    lit: Option<Lit>,
     /// The one on its way out, kept until the next takes its turn.
     gone: Option<Layer>,
 }
@@ -338,11 +420,11 @@ impl Verse {
         visual.SetSize(v2(r.w, r.h))?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetClip(&c.CreateInsetClip()?)?;
-        Ok(Verse { visual, line: None, gone: None })
+        Ok(Verse { visual, line: None, lit: None, gone: None })
     }
     /// `on` and `time` are the way it moves and fades; without a spring the text is simply replaced. `rtl`: as `Painter::mirror`.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
+    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, sung: Option<&Sung>, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
         let size = self.visual.Size()?;
         let kids = self.visual.Children()?;
         let new = gfx.layer()?;
@@ -350,6 +432,8 @@ impl Verse {
             p.mirror(rtl);
             p.text(text, p.area(), style)
         })?;
+        // The old one goes out as far as it was lit: its visual keeps what lies on it.
+        self.lit = sung.map(|s| Lit::new(gfx, &new, (size.X / scale, size.Y / scale), scale, text, style, rtl, s)).transpose()?;
         if let Some(old) = self.gone.take() {
             kids.Remove(&old.visual)?;
         }
@@ -370,6 +454,16 @@ impl Verse {
             fade(&new.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
         }
         self.line = Some(new);
+        Ok(())
+    }
+    /// The same line, but the song may be somewhere else in it.
+    pub fn follow(&mut self, gfx: &Gfx, scale: f32, sung: &Sung) -> Result<()> {
+        let Some(lit) = &mut self.lit else { return Ok(()) };
+        let went = sung.at.saturating_duration_since(lit.clock.0).as_secs_f64() - lit.clock.0.saturating_duration_since(sung.at).as_secs_f64();
+        if (sung.position - lit.clock.1 - went).abs() > 0.03 {
+            lit.clock = (sung.at, sung.position);
+            lit.run(gfx, scale, sung)?;
+        }
         Ok(())
     }
 }
@@ -589,5 +683,17 @@ impl CountdownRing {
 
     pub fn hide(&self, time: Duration) -> Result<()> {
         fade(&self.visual, None, 0.0, time, Duration::ZERO)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_line_is_sung_word_by_word() {
+        let at = Instant::now();
+        let s = Sung { steps: vec![(10.0, 5.0), (11.0, 25.0), (12.0, 25.0), (12.5, 45.0)], lit: Color::WHITE, at, position: 9.0 };
+        let reached = |ms: u64| s.reached(at + Duration::from_millis(ms));
+        assert_eq!([0, 1500, 2500, 3250, 9000].map(reached), [0.0, 15.0, 25.0, 35.0, 45.0]);
     }
 }

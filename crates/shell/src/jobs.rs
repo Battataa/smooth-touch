@@ -650,9 +650,17 @@ pub fn weather(link: &Link, t: &Town, air: bool) {
         link.send(Msg::Weather(turn, w))
     });
 }
-pub fn songs(link: &Link, key: String, url: String) {
+/// The words of what plays, from where every word is timed if they are there.
+pub fn songs(link: &Link, key: String, (title, artist, duration): (String, String, f64), url: String) {
     let link = link.clone();
     thread("lyrics", move || {
+        let by_word = || {
+            let hits = os::web::get(&lyrics::word_address(&title, &artist, duration)?).ok()?;
+            lyrics::word_song(&os::web::get(&lyrics::word_match(&hits, &title, &artist, duration)?).ok()?)
+        };
+        if let Some(song) = by_word() {
+            return link.send(Msg::Songs(key, Some(vec![song])));
+        }
         let found = match os::web::get(&url) {
             Ok(j) => Some(lyrics::songs(&j)),
             Err(e) if os::web::missing(&e) => Some(vec![]),
