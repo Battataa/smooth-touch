@@ -805,8 +805,6 @@ pub struct State {
     pub thumb_failed: RefCell<HashSet<isize>>,
 
     pub track: Option<os::media::Track>,
-    /// A song of Spotify, and whether it is among the liked ones there.
-    pub liked: Option<(String, bool)>,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -1067,7 +1065,6 @@ impl State {
             wanted: Default::default(),
             thumb_failed: Default::default(),
             track: None,
-            liked: None,
             silent: None,
             players: vec![],
             cover: None,
@@ -1370,11 +1367,6 @@ impl State {
     /// The picture for an app: the one chosen for it, or its own as long as that one is not there.
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
         self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
-    }
-    /// Whether the song that plays can be liked, and whether it is.
-    pub fn likes(&self) -> Option<bool> {
-        let t = self.track.as_ref().filter(|t| os::media::is_spotify(&t.app))?;
-        Some(self.liked.as_ref().is_some_and(|l| l.0 == t.title && l.1))
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {

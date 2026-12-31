@@ -28,7 +28,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, badges, keyboard, keys, liked, media, net, notify, power, taskbar, tray, util, vault, wins};
+use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, taskbar, tray, util, vault, wins};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -243,7 +243,6 @@ struct Devices {
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
-    pub liked: Sender<liked::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
@@ -345,9 +344,6 @@ pub struct App {
     /// The wheel is moving through the song, which has not been told yet.
     pub seeking: bool,
     /// The song Spotify was last asked about.
-    asked_liked: Option<String>,
-    /// Since when Spotify is adding a song or taking it out. It comes to the front for a moment.
-    pub hearting: Option<Instant>,
     /// How large everything was when a slider was taken hold of.
     pub grab_scale: f32,
     /// The wheel where a whole swipe is one step.
@@ -522,7 +518,6 @@ impl App {
         media::quiet(&st.cfg.pill.quiet);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            liked: liked::start(link.post(Msg::Liked)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net), link.post(|()| Msg::Device)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -586,8 +581,6 @@ impl App {
             key_used: false,
             turned: 0,
             seeking: false,
-            asked_liked: None,
-            hearting: None,
             grab_scale: 1.0,
             steps: Default::default(),
             flipped: None,
@@ -771,23 +764,10 @@ impl App {
         self.leave();
     }
 
-    /// Asked once for each song, and only while the button for it can be seen: Spotify has some work with the answer.
-    fn ask_liked(&mut self) {
-        let seen = self.st.keys.is_some() || matches!(self.panel(), Some(What::Home | What::Player | What::Quick(_)));
-        let song = self.st.track.as_ref().filter(|t| seen && media::is_spotify(&t.app)).map(|t| t.title.clone());
-        if self.asked_liked != song {
-            if let Some(t) = &song {
-                let _ = self.to.liked.send(liked::Cmd::Look(t.clone()));
-            }
-            self.asked_liked = song;
-        }
-    }
-
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         self.pull_list();
         self.step_keys();
-        self.ask_liked();
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -1452,10 +1432,6 @@ impl App {
                     self.tray_foreground(false);
                     return;
                 }
-                // The keyboard is back in a moment, and what is open stays so.
-                if !on && self.hearting.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
-                    return;
-                }
                 // The first click on an icon may bring its program forward; the second one still needs the icon.
                 if !on && self.tray_click.is_some() {
                     return;
@@ -1865,14 +1841,6 @@ impl App {
                 } else {
                     self.cancel(Tick::Song);
                     self.track(t);
-                }
-            }
-            Msg::Liked((title, is)) => {
-                self.hearting = None;
-                let is = is.map(|on| (title.clone(), on));
-                if st.track.as_ref().is_some_and(|t| t.title == title) && st.liked != is {
-                    st.liked = is;
-                    self.dirty |= topic::MEDIA;
                 }
             }
             Msg::Songs(key, found) => {

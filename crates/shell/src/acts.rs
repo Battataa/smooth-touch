@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, liked, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -322,16 +322,6 @@ impl App {
             }
             Act::CloseWindow(h) => self.close_window(h),
 
-            Act::Media(media::Cmd::Like) => {
-                if let Some(on) = self.st.likes() {
-                    let title = self.st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
-                    // Do not wait for Spotify. If it did not work, its answer takes it back.
-                    self.st.liked = Some((title.clone(), !on));
-                    self.dirty |= topic::MEDIA;
-                    self.hearting = Some(Instant::now());
-                    let _ = self.to.liked.send(liked::Cmd::Set(title, !on));
-                }
-            }
             Act::Media(c) => {
                 match c {
                     media::Cmd::Toggle => {

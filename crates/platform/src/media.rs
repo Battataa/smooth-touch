@@ -111,8 +111,6 @@ pub enum Cmd {
     Seek(f64),
     Shuffle,
     Repeat,
-    /// Add the song to the liked ones, or take it out. Not for the player itself: see `liked`.
-    Like,
     PreferSpotify(bool),
     /// Follow the one in this place.
     Source(usize),

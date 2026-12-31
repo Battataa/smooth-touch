@@ -23,7 +23,6 @@ pub mod indicator;
 pub mod jumps;
 pub mod keyboard;
 pub mod keys;
-pub mod liked;
 pub mod media;
 pub mod mouse;
 pub mod net;

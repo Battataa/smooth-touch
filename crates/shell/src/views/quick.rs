@@ -595,9 +595,6 @@ fn player(ui: &mut Ui, r: Rect, t: &smooth_platform::media::Track) {
             s.tip = Some(label.into());
         }
     }
-    if let Some(on) = st.likes() {
-        super::home::like(ui, a.cut_right(32.0).center(32.0, 32.0), on, tint);
-    }
     a.cut_right(8.0);
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(a.x, a.cy() - 20.0, a.w, 20.0), 13.5, 600, c.text);

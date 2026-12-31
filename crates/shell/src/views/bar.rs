@@ -1582,18 +1582,11 @@ fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: 
     // A song runs from left to right in every language.
     let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
     let mut keys = vec![(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev, c.text), (true, play.0, play.1, Cmd::Toggle, c.text), (t.can_next, g::NEXT, tr("Next"), Cmd::Next, c.text)];
-    // The others only where there is room for them, the heart before the rest.
-    let fits = |n: usize| room.w >= KEY * n as f32 + KEY_ROOM;
-    let heart = st.likes().map(|on| (true, if on { g::HEART_FULL } else { g::HEART }, super::home::like_label(on), Cmd::Like, if on { tint } else { c.dim }));
-    if t.can_shuffle && t.can_repeat && fits(5) {
+    // These two only where there is room for them.
+    if t.can_shuffle && t.can_repeat && room.w >= KEY * 5.0 + KEY_ROOM {
         keys.insert(0, (true, g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }));
         let (glyph, label) = if t.repeat == Repeat::One { (g::REPEAT_ONE, "Repeat one") } else { (g::REPEAT, "Repeat") };
-        if heart.is_none() || fits(6) {
-            keys.push((true, glyph, label, Cmd::Repeat, if t.repeat == Repeat::Off { c.dim } else { tint }));
-        }
-        keys.extend(heart);
-    } else if fits(4) {
-        keys.extend(heart);
+        keys.push((true, glyph, label, Cmd::Repeat, if t.repeat == Repeat::Off { c.dim } else { tint }));
     }
     if st.rtl {
         keys.reverse();
@@ -1610,7 +1603,7 @@ fn music_keys(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, room: 
             ui.p.circle(at.cx(), at.cy(), 15.0, col);
             ui.p.icon(glyph, at, 13.5, ink);
         } else {
-            ui.p.icon(glyph, at, if matches!(cmd, Cmd::Shuffle | Cmd::Repeat | Cmd::Like) { 13.5 } else { 14.0 }, if can { col } else { c.faint });
+            ui.p.icon(glyph, at, if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 }, if can { col } else { c.faint });
         }
         if k.leaves {
             continue;
@@ -2294,14 +2287,14 @@ mod tests {
         let room = |width: f32| rect(40.0, 2.0, width - 46.0, PILL_H - 4.0);
         for width in 160..460 {
             let (width, r) = (width as f32, room(width as f32));
-            for n in [3, 4, 5, 6].iter().filter(|n| **n == 3 || r.w >= KEY * **n as f32 + KEY_ROOM) {
+            for n in if r.w >= KEY * 5.0 + KEY_ROOM { &[3, 5][..] } else { &[3] } {
                 let (x, each) = key_row(r, *n);
                 let end = x + each * *n as f32;
                 assert!(each >= KEY && x >= r.x - 0.5 && end <= width, "{width} {n}: {x} {end}");
                 let middle = (x + end) / 2.0;
                 let centred = (middle - width / 2.0).abs() <= 1.0;
                 assert!(centred || (middle - r.cx()).abs() <= 1.0, "{width} {n}: {middle}");
-                assert!(centred || width < if *n == 6 { 345.0 } else { 330.0 }, "a wide one has them in its middle: {width} {n}");
+                assert!(centred || width < 330.0, "a wide one has them in its middle: {width} {n}");
             }
         }
     }

@@ -7,7 +7,6 @@ those who use Smooth: what they will notice, in plain words.
 
 ### New
 
-- **A heart for Spotify**: adds the song that is playing to your Liked Songs, from the player and from the music pill. It is filled when Spotify already has the song there. Another press takes it out again. It uses the buttons in Spotify's own window, so nothing has to be connected. When a song is taken out, that window may show for a moment.
 - **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
 - **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
 

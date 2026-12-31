@@ -29,8 +29,6 @@ pub mod g {
     pub const NEXT: char = '\u{F8AD}';
     pub const SHUFFLE: char = '\u{E8B1}';
     pub const REPEAT: char = '\u{E8EE}';
-    pub const HEART: char = '\u{EB51}';
-    pub const HEART_FULL: char = '\u{EB52}';
     pub const REPEAT_ONE: char = '\u{E8ED}';
     pub const PREV: char = '\u{F8AC}';
     pub const BELL: char = '\u{EA8F}';
