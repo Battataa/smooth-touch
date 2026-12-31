@@ -376,6 +376,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Custom => "Custom widgets",
         Island::Steam => "Steam",
         Island::Discord => "Discord",
+        Island::Utility => tr("Tablet utility island"),
     }
 }
 
@@ -441,6 +442,13 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.backing",
             "bar.locked",
             "bar.scrolling",
+            "touch.tablet_mode",
+            "touch.compact_bar",
+            "touch.auto_keyboard",
+            "touch.palm_rejection",
+            "touch.tablet_utility_island",
+            "touch.direct_scrub_sliders",
+            "touch.keyboard_dock",
             "bar.maximized_shade",
         ],
         Page::Islands => &[
@@ -800,6 +808,13 @@ fn bar(l: &mut List) {
         }
         return;
     }
+    l.section(tr("Touch"));
+    l.pick(tr("Tablet mode"), "", picks!(cfg.touch.tablet_mode, touch.tablet_mode; tr("Automatic") => TabletMode::Auto, tr("On") => TabletMode::On, tr("Off") => TabletMode::Off));
+    l.toggle(tr("Auto-show touch keyboard"), "", cfg.touch.auto_keyboard, |c| c.touch.auto_keyboard ^= true);
+    l.toggle(tr("Compact tablet bar"), "", cfg.touch.compact_bar, |c| c.touch.compact_bar ^= true);
+    l.toggle(tr("Palm rejection"), "", cfg.touch.palm_rejection, |c| c.touch.palm_rejection ^= true);
+    l.toggle(tr("Tablet utility island"), "", cfg.touch.tablet_utility_island, |c| c.touch.tablet_utility_island ^= true);
+    l.toggle(tr("Swipe to adjust sound and brightness"), "", cfg.touch.direct_scrub_sliders, |c| c.touch.direct_scrub_sliders ^= true);
     l.section(tr("Position"));
     l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
     l.amount(tr("Distance from the edge"), "", &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);

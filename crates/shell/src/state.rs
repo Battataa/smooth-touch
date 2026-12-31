@@ -18,6 +18,7 @@ use smooth_core::start::{Folder, StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
+use smooth_core::touch_kb::{KeyAction, KeyLayer, ShiftState};
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -64,6 +65,45 @@ pub enum GpuTab {
     Card,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardDockMode {
+    Full,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KeyboardState {
+    pub layer: KeyLayer,
+    pub shift: ShiftState,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// False = docked (fused into taskbar on Left/Right, or full-width at bottom); True = movable floating mini-keyboard.
+    pub floating: bool,
+    /// Explicit docked mode chosen by dragging (`None` = Full-width in compact tablet mode, Right-fused in desktop bar).
+    pub dock_mode: Option<KeyboardDockMode>,
+    /// Live horizontal offset (in DIPs) while dragging along the bottom edge.
+    pub dock_x: Option<f32>,
+    /// Top-left position (in DIPs) when floating; `None` centers it cleanly.
+    pub pos: Option<(f32, f32)>,
+    pub dragging: bool,
+    pub trackpad: bool,
+    /// True when the keyboard was opened automatically by tapping an external text field.
+    pub auto_opened: bool,
+    /// Currently focused external editable text control hash, if any.
+    pub last_focus: Option<u64>,
+    /// External control hash where the user manually dismissed the keyboard (suppresses re-open until focus changes).
+    pub dismissed_focus: Option<u64>,
+    /// Timestamp of the last manual keyboard dismiss (prevents the same touch tap from re-opening it).
+    pub dismissed_at: Option<Instant>,
+    pub accents: Option<&'static [char]>,
+    pub show_clips: bool,
+    pub listening: bool,
+    pub partial_speech: String,
+    pub error: Option<String>,
+    pub flash: Option<(KeyAction, Instant)>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
     #[default]
@@ -95,6 +135,8 @@ pub enum What {
     Clips,
     /// The screenshot that was just taken.
     Shot,
+    /// Native Liquid Glass AZERTY touch keyboard (focus-free).
+    Keyboard,
     /// A new version, and what is new in it.
     Update,
     Switcher,
@@ -340,6 +382,8 @@ impl Act {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    UtilityKey(bool),
+    RevealBar,
     None,
     Open(What),
     Toggle(What),
@@ -436,6 +480,12 @@ pub enum Act {
     T3Dictate,
     T3Copy(usize, String),
     T3OpenExternal,
+    ToggleKeyboard,
+    KeyDrag,
+    KeyTap(KeyAction),
+    KeyAccent(char),
+    KeyShowAccents(char),
+    KeyPaste(String),
     NoteDismiss(u32),
     IslandDismiss(u64),
     NotesDismiss(Vec<u32>),
@@ -877,6 +927,7 @@ pub struct State {
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub t3_chat: T3ChatState,
+    pub touch_kb: KeyboardState,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -947,6 +998,10 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    pub agenda_scroll: f32,
+    pub tablet: bool,
+    pub handles: Vec<isize>,
+    pub scrub_light: Option<f32>,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
@@ -1075,6 +1130,7 @@ impl State {
             numbers: Default::default(),
             agents: None,
             t3_chat: T3ChatState::default(),
+            touch_kb: KeyboardState::default(),
             tasks: vec![],
             jumps: vec![],
             in_tray: false,
@@ -1175,6 +1231,10 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            agenda_scroll: 0.,
+            tablet: false,
+            handles: Vec::new(),
+            scrub_light: None,
             drafts: Default::default(),
             field: None,
             results: vec![],

@@ -447,9 +447,49 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    /// Directional glass specular stroke (bright top catch-light, quiet sides, soft bottom bounce).
+    pub fn stroke_gradient(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)]) {
+        let a = a.inset(width / 2.0, width / 2.0);
+        let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
+        if let Some(b) = self.gradient(stops, (a.x, a.y), (a.x, a.bottom())) {
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(self.at_x(x), y), radiusX: radius, radiusY: radius }, &b) }
+        }
+    }
+    /// A crisp anti-aliased vector stroke with rounded caps and joins.
+    pub fn polyline(&self, pts: &[(f32, f32)], width: f32, col: Color, closed: bool) {
+        if pts.len() < 2 || col.a <= 0.0 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for &(x, y) in &pts[1..] {
+                s.AddLine(v2(x, y));
+            }
+            s.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// A filled crisp anti-aliased vector polygon.
+    pub fn fill_poly(&self, pts: &[(f32, f32)], col: Color) {
+        if pts.len() < 3 || col.a <= 0.0 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for &(x, y) in &pts[1..] {
+                s.AddLine(v2(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
         }
     }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {

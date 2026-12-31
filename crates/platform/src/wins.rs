@@ -432,6 +432,21 @@ pub struct Landing {
     place: Rect,
     maximized: bool,
 }
+pub fn is_zoomed(h: isize) -> bool {
+    unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
+pub fn split(monitor: isize, right: bool) -> Option<Landing> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        GetMonitorInfoW(HMONITOR(monitor as _), &mut info).ok().ok()?;
+    }
+    let mut r = from(info.rcWork);
+    r.w = (r.w / 2.).floor();
+    if right {
+        r.x += r.w;
+    }
+    Some(Landing { monitor, seen: r, place: r, maximized: false })
+}
 fn from(r: RECT) -> Rect {
     rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
 }

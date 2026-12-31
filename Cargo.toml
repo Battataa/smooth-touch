@@ -28,7 +28,7 @@ windows-core = "=0.62.2"
 [workspace.dependencies.windows]
 version = "=0.62.2"
 features = [
-  "ApplicationModel", "Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios",
+  "ApplicationModel", "Data_Xml_Dom", "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios",
   "Foundation", "Foundation_Collections", "Foundation_Numerics", "Globalization",
   "Graphics", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects", "Graphics_Imaging",
   "Management_Deployment", "Media", "Media_Control", "Media_Ocr", "Media_SpeechRecognition", "Networking_Connectivity", "Networking_NetworkOperators", "Networking_Vpn",
@@ -62,6 +62,12 @@ opt-level = "s"
 # See `panicked` in `shell/main.rs`.
 panic = "abort"
 strip = true
+
+[profile.release.package.smooth-core]
+opt-level = 3
+
+[profile.release.package.smooth-compose]
+opt-level = 3
 
 # Same speed class as release but builds in seconds; used for day-to-day work.
 [profile.fast]

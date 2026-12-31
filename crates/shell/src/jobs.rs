@@ -150,6 +150,10 @@ pub enum Msg {
     T3Captured(Option<String>),
     /// Live WinRT speech dictation event (no OS popup).
     T3Speech(os::speech::Event),
+    /// Live WinRT speech dictation event for the touch keyboard (types into active app).
+    KbSpeech(os::speech::Event),
+    /// External Windows editable text-input focus change (for tablet auto-keyboard).
+    TextFocus(Option<os::text_focus::Focus>),
     /// The desktop picture of every screen, the accent colour of the main one, blurred pictures for the glass, and sharper unblurred
     /// ones for Liquid Glass.
     Wallpaper(Vec<(isize, Pixels)>, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
@@ -1239,6 +1243,13 @@ pub fn stop_glass() {
 
 /// Magnifiers nobody needs at the moment, and since when. Windows keeps the picture of every magnifier that was closed for
 /// good, up to 3 MB, which came to hundreds within hours. So they are used again, and closed only after a while.
+/// Whether the device is currently running on battery power (enables adaptive low-power Live Glass).
+static GLASS_ON_BATTERY: AtomicBool = AtomicBool::new(false);
+
+pub fn glass_on_battery(on: bool) {
+    GLASS_ON_BATTERY.store(on, SeqCst);
+}
+
 #[derive(Default)]
 struct Pool {
     spare: Vec<(Instant, os::wallpaper::MagCapture)>,
@@ -1383,7 +1394,9 @@ fn glass_loop(link: &Link) {
             std::thread::park_timeout(Duration::from_secs(2));
             continue;
         }
-        let most = Magnifiers::MOST + t.screens.len().saturating_sub(1);
+        let battery = GLASS_ON_BATTERY.load(SeqCst);
+        let moving = if battery { Duration::from_millis(33) } else { MOVING };
+        let most = if battery { 1 } else { Magnifiers::MOST } + t.screens.len().saturating_sub(1);
         // Something that just opened waits for its picture, and nobody takes the one before until it has it.
         if GLASS_PENDING.load(SeqCst) && GLASS_FRESH.load(SeqCst) {
             std::thread::park_timeout(Duration::from_millis(4));
@@ -1503,7 +1516,8 @@ fn glass_loop(link: &Link) {
                 }
                 // Long enough to cost next to nothing, short enough that nobody sees the glass start late.
                 // The bar is always there, and is told when windows move. A panel lies over things that change by themselves.
-                let pace = Pace::new(MOVING, Duration::from_millis(if slot == 0 { 100 } else { 40 }));
+                let rest = if slot == 0 { Duration::from_millis(if battery { 220 } else { 100 }) } else { Duration::from_millis(if battery { 80 } else { 40 }) };
+                let pace = Pace::new(moving, rest);
                 let eye = eyes.entry((id, slot)).or_insert_with(|| Eye { area, caps: Default::default(), last: vec![], spare: vec![], pace, rush: Rush::default(), due: start, roomy: None });
                 let smaller = eye.area != area && live::holds(eye.area, area);
                 let since = *eye.roomy.get_or_insert(start);
@@ -1521,7 +1535,7 @@ fn glass_loop(link: &Link) {
                         eye.caps = Magnifiers::new(&t.exclude);
                     }
                     let (mut news, mut again) = (None, false);
-                    if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), most, &t.exclude) {
+                    if let Some(c) = eye.caps.next(!battery && slot == 0 && eye.rush.fast(began.elapsed()), most, &t.exclude) {
                         c.resize(aw, ah);
                         c.set_excluded(&t.exclude);
                         if c.capture_into(x + ax, y + ay, &mut eye.spare) {
@@ -1549,7 +1563,8 @@ fn glass_loop(link: &Link) {
                     if news.is_some() {
                         eye.rush.changed(began.elapsed());
                     }
-                    eye.due = if again { start } else { start + eye.pace.next(news.is_some()) };
+                    let step = eye.pace.next(news.is_some());
+                    eye.due = if again { start } else { start + if battery { step.max(moving) } else { step } };
                 }
                 next = next.min(eye.due);
             }
@@ -1569,7 +1584,8 @@ fn glass_loop(link: &Link) {
             }
         }
         let wait = next.saturating_duration_since(Instant::now());
-        let fast = wait < Duration::from_millis(20);
+        // Never request 1 ms Windows timer resolution on battery; keeps Snapdragon/ARM64 idle power minimal.
+        let fast = !battery && wait < Duration::from_millis(20);
         if fast != exact {
             unsafe {
                 if fast {

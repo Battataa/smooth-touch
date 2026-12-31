@@ -20,12 +20,20 @@ use smooth_platform::tray::Pace;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+pub const COMPACT_H: f32 = 28.0;
 pub const SLOT: f32 = 42.0;
 /// Between the edge of an island and what is round in it, on every side: highlights and covers.
 const EDGE: f32 = 4.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
+pub fn slot(st: &State) -> f32 {
+    if st.tablet {
+        48. / (st.cfg.general.size / 100.0).min(1.)
+    } else {
+        SLOT
+    }
+}
 /// The picture of a screenshot in the pill.
 const SHOT_H: f32 = 34.0;
 const SHOT_GAP: f32 = 6.0;
@@ -192,9 +200,74 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
         _ => PILL_H,
     }
 }
+fn compact_status_width(st: &State, sh: &Shared) -> f32 {
+    let mut f = Flow::lying(None, sh, st.pal, COMPACT_H);
+    compact_status(&mut f, st);
+    f.x.ceil()
+}
+fn compact_status(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let day = Date::of(st.now);
+    f.gap(4.0);
+    let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+        let from = f.x;
+        f.gap(7.0);
+        draw(f);
+        f.gap(7.0);
+        let r = rect(from, 3.0, f.x - from, f.h - 6.0);
+        if let Some(ui) = &mut f.ui {
+            let s = ui.spot(r, label, 12.0, act);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = detail;
+        }
+    };
+    let quick_detail = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+    chunk(f, tr("Quick settings"), quick_detail, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+        if !st.in_use.microphone.is_empty() {
+            f.icon(g::MIC, 12.0, c.warn);
+            f.gap(6.0);
+        }
+        if !st.in_use.camera.is_empty() {
+            f.icon(g::CAMERA, 12.0, c.good);
+            f.gap(6.0);
+        }
+        f.icon(net_glyph(st), 14.0, if st.net.online { c.text } else { c.dim });
+        f.gap(7.0);
+        f.icon(volume_glyph(st), 14.0, if st.sound.muted { c.dim } else { c.text });
+        if let Some(b) = &st.battery {
+            f.gap(7.0);
+            f.icon(battery_glyph(b), 15.5, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+            f.gap(3.0);
+            f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.0, 500, c.dim);
+        }
+    });
+    let home_detail = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+    chunk(f, tr("Home"), home_detail, Act::Toggle(What::Home), &mut |f| {
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 12.5, 600, c.text);
+    });
+    chunk(f, "Clavier tactile", "Liquid Glass AZERTY".into(), Act::ToggleKeyboard, &mut |f| {
+        f.icon(g::KEYBOARD, 14.0, c.text);
+    });
+    f.gap(10.0);
+}
 pub fn draw(ui: &mut Ui, i: Island) {
-    let (st, ctx) = (ui.st, ui.ctx);
+    let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let (sh, upright) = (ui.p.shared(), st.cfg.bar.edge.upright());
+    if i == Island::Pill && h <= 30. && !upright {
+        let area = ui.p.area();
+        let status_w = compact_status_width(st, sh).min(area.w);
+        let reveal_w = (area.w - status_w).max(0.0);
+        if reveal_w > 0.0 {
+            let s = ui.spot(rect(0.0, 0.0, reveal_w, h), tr("Show bar"), h / 2.0, Act::RevealBar);
+            s.glow = None;
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+        }
+        ui.p.fill(area.center(76., 4.), 2., c.text.alpha(0.75));
+        let mut f = Flow::lying(Some(ui), sh, c, h);
+        f.x = reveal_w;
+        compact_status(&mut f, st);
+        return;
+    }
     if let Some(whole) = whole(st, i, ctx.monitor).filter(|_| !super::has_buttons(st, ctx.monitor, i)) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
@@ -358,7 +431,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Utility => None,
     }
 }
 
@@ -627,6 +700,7 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
         return;
     }
     let edge = edge(st);
+    let spacing = if st.tablet { slot(st) } else { 32.0 };
     f.gap(5.0);
     if others {
         f.add(28.0, |ui, r| {
@@ -643,10 +717,10 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+        f.add(spacing, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
     }
     if visible < pins.len() && !arrow {
-        f.add(36.0, |ui, r| {
+        f.add(spacing.max(36.0), |ui, r| {
             let q = cell(r, edge, 36.0, 32.0);
             ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);
             ui.spot(q, tr("In the background"), 11.0, Act::Toggle(What::Quick(Quick::Main)));
@@ -759,6 +833,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         return f.gap(EDGE);
     }
     match i {
+        Island::Utility => {
+            for (glyph, label, act) in [
+                (g::KEYBOARD, "Clavier tactile", Act::ToggleKeyboard),
+                (g::PICTURE, tr("Screenshot"), Act::Url("ms-screenclip:".into())),
+                (g::STASH, tr("Clipboard"), Act::Open(What::Clips)),
+                ('\u{E7A7}', tr("Undo"), Act::UtilityKey(true)),
+                (g::CLOSE, tr("Escape"), Act::UtilityKey(false)),
+            ] {
+                f.add(slot(st), |ui, r| {
+                    ui.icon_button(r, glyph, label, act);
+                });
+            }
+        }
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
         Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
@@ -875,6 +962,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 f.sized(&time, &like, 13.5, 600, c.text);
             });
+            if st.cfg.status.shows(Symbol::Clock) {
+                chunk(f, st, "Clavier tactile", "Liquid Glass AZERTY".into(), None, Act::ToggleKeyboard, &mut |f| {
+                    f.icon(g::KEYBOARD, 15.0, c.dim);
+                });
+            }
             f.gap(EDGE);
             return;
         }
@@ -1351,19 +1443,20 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st));
     let size = st.cfg.bar.icon_size;
+    let sw = slot(st);
     let place = |r: Rect| place(r, size, edge);
     let hug = |r: Rect| place(r).inset(-HUG, -HUG);
     // The corners of the highlight run along those of the island, which are around the same point.
     let round = (super::radius(st, &What::Island(Island::Apps), (WORDS_W, H + swell(st).unwrap_or(0.0))) - below(st)).max(0.0);
     // They touch, so that there is always one with the highlight.
-    let spot = |r: Rect| cell(r, edge, SLOT, 34.0);
+    let spot = |r: Rect| cell(r, edge, sw, 34.0);
     let title = titles(st, ctx).0;
     f.gap(ends(st));
     let tasks = st.tasks_on(ctx.monitor);
     // Without the button there has to be another way to Start, and something else on the island.
     let start = st.cfg.bar.start_button;
     if start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty() {
-        f.add(SLOT, |ui, r| {
+        f.add(sw, |ui, r| {
             let logo = || st.icon(&format!("{}{}", crate::icons::FACE, st.cfg.look.logo)).filter(|_| !st.cfg.look.logo.is_empty());
             let draw = match start {
                 StartButton::Squares => Drawn::Squares,
@@ -1380,7 +1473,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let n = tasks.len().min(ctx.apps);
     for (i, t) in tasks[..n].iter().enumerate() {
         let title = if t.windows.is_empty() { 0.0 } else { title };
-        f.add(SLOT + title, |ui, all| {
+        f.add(sw + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
             let AppButton { name, act, menu, key } = task_button(st, t);
             let on = t.windows.contains(&st.active);
@@ -1454,7 +1547,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot(st), |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.out.sprites.push(Sprite { key: "more:".into(), r: place(r), draw: Drawn::Glyph(g::MORE, if alert { c.warn } else { c.dim }), badge: None, magnify: true });
             ui.spot(spot(r), tr("More apps"), round, Act::Toggle(What::Widget(Island::Apps))).hug = Some(hug(r));
@@ -1849,17 +1942,22 @@ fn tells(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Volume => {
             f.gap(16.0);
-            let v = match &st.louder {
-                Some((id, v)) => {
-                    f.add(18.0, |ui, r| ui.picture(&IconRef::App(id.clone()), r.center(18.0, 18.0)));
-                    *v
-                }
-                None => {
-                    f.icon(volume_glyph(st), 16.0, c.text);
-                    if st.sound.muted {
-                        0.0
-                    } else {
-                        st.sound.volume
+            let v = if let Some(v) = st.scrub_light {
+                f.icon(g::SUN, 16.0, c.text);
+                v
+            } else {
+                match &st.louder {
+                    Some((id, v)) => {
+                        f.add(18.0, |ui, r| ui.picture(&IconRef::App(id.clone()), r.center(18.0, 18.0)));
+                        *v
+                    }
+                    None => {
+                        f.icon(volume_glyph(st), 16.0, c.text);
+                        if st.sound.muted {
+                            0.0
+                        } else {
+                            st.sound.volume
+                        }
                     }
                 }
             };

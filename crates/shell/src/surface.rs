@@ -120,6 +120,7 @@ struct Body {
     thumb: SpriteVisual,
     /// The pointer is at it, so it stays in sight and can be dragged.
     held: bool,
+    last_mark: Option<Instant>,
     area: Rect,
     total: f32,
     scroll: f32,
@@ -173,6 +174,7 @@ impl Body {
             caret: None,
             thumb,
             held: false,
+            last_mark: None,
             area,
             total,
             scroll: 0.0,
@@ -464,6 +466,13 @@ impl Body {
         (self.scroll, self.pushed) = (to, None);
         self.paint(cx, w, false)?;
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
+        // A continuous pan only needs to renew the thumb before it starts fading.
+        let now = Instant::now();
+        if self.last_mark.is_some_and(|t| now - t < Duration::from_millis(180)) {
+            return Ok(());
+        }
+        self.last_mark = Some(now);
+        // Show for a moment where we are.
         self.mark(cx.scale, spring)?;
         self.glimpse(cx)
     }
@@ -1519,6 +1528,17 @@ impl Page {
             None => Ok(()),
         }
     }
+    pub fn can_pan(&self, by: f32) -> bool {
+        self.body.as_ref().is_some_and(|b| if by < 0. { b.scroll > 0. } else { b.scroll < b.limit() })
+    }
+    pub fn pan(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
+        if !self.can_pan(by) {
+            return Ok(false);
+        }
+        let b = self.body.as_mut().unwrap();
+        b.go(cx, w, b.scroll + by, None)?;
+        Ok(true)
+    }
     /// Returns whether there was anything to scroll. The list of the day scrolls when the pointer is on it,
     /// the other one from anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, at: Option<(f32, f32)>, turn: crate::win::Wheel) -> Result<bool> {
@@ -1687,6 +1707,24 @@ struct Old {
     until: Instant,
 }
 
+/// Adjusts Liquid Glass parameters for a surface kind.
+/// The taskbar keeps the user's crystal-clear glass, while the touch keyboard gets
+/// creamy iOS 26 Gaussian frost and restrained dispersion so text behind it never
+/// bleeds through sharply or splits into rainbow fringes.
+pub fn liquid_for(what: &What, base: smooth_compose::Liquid) -> smooth_compose::Liquid {
+    if matches!(what, What::Keyboard) {
+        smooth_compose::Liquid { frost: base.frost.max(16.0), dispersion: (base.dispersion * 0.15).min(8.0), refraction: (base.refraction * 0.42).min(34.0), border: base.border.min(55.0), ..base }
+    } else {
+        base
+    }
+}
+
+fn style_for(style: &GlassStyle, what: &What) -> GlassStyle {
+    let mut s = style.clone();
+    s.liquid = s.liquid.map(|liq| liquid_for(what, liq));
+    s
+}
+
 pub struct Surface {
     pub what: What,
     key: views::Key,
@@ -1708,6 +1746,8 @@ pub struct Surface {
     pub rect: Rect,
     /// Where on it the buttons of its island are, if it is a panel that keeps them.
     pub row: Option<Rect>,
+    /// Last base Liquid Glass parameters applied to this surface.
+    pub base_liquid: Option<smooth_compose::Liquid>,
 }
 
 impl Surface {
@@ -1717,7 +1757,8 @@ impl Surface {
         if matches!(what, What::Menu(_) | What::StartFolder(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        let effective = style_for(style, what);
+        glass.style(&effective, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface {
             what: what.clone(),
@@ -1732,6 +1773,7 @@ impl Surface {
             owner: r.cx(),
             rect: r,
             row,
+            base_liquid: style.liquid,
         };
         s.page.row = row;
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -1792,6 +1834,11 @@ impl Surface {
             change = views::Change::Page;
         }
         let before = (std::mem::replace(&mut self.what, what.clone()), self.key.at);
+        if matches!(before.0, What::Keyboard) != matches!(what, What::Keyboard) {
+            if let Some(liq) = self.base_liquid {
+                let _ = self.glass.update_liquid(liquid_for(what, liq));
+            }
+        }
         // Pages of the same panel lie next to each other.
         let aside = (key.at - self.key.at).signum() as f32;
         let turn = turn.or_else(|| Turn::new(cx.motion, (aside, 0.0)).filter(|_| !other && aside != 0.0));
@@ -1926,7 +1973,9 @@ impl Surface {
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+        self.base_liquid = style.liquid;
+        let effective = style_for(style, &self.what);
+        self.glass.style(&effective, &cx.st.pal)?;
         for o in self.old.drain(..) {
             o.page.remove(&self.glass);
         }

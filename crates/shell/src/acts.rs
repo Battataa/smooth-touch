@@ -106,6 +106,18 @@ impl App {
         }
         let done = chosen && brings_nothing(&a);
         match a {
+            Act::UtilityKey(undo) => {
+                let target = if self.before != 0 { self.before } else { wins::foreground() };
+                self.close(true);
+                if !self.run.hands_off && !self.screens.iter().any(|s| s.input == target) {
+                    smooth_platform::keys::utility(target, undo);
+                }
+            }
+            Act::RevealBar => {
+                self.revealed = Some(at.monitor);
+                self.later(Tick::TouchHide, 4500);
+                self.look_around();
+            }
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 let mut point = (at.x, at.y);
@@ -539,6 +551,137 @@ impl App {
                     self.app(&t3.id, at.monitor);
                 }
             }
+            Act::ToggleKeyboard => {
+                self.cancel(Tick::KbAutoHide);
+                if self.panel() == Some(&What::Keyboard) {
+                    self.st.touch_kb.auto_opened = false;
+                    self.st.touch_kb.dismissed_focus = self.st.touch_kb.last_focus;
+                    self.st.touch_kb.dismissed_at = Some(Instant::now());
+                    self.close(false);
+                } else {
+                    self.st.touch_kb.auto_opened = false;
+                    self.st.touch_kb.dismissed_focus = None;
+                    self.st.touch_kb.dismissed_at = None;
+                    self.st.touch_kb.error = None;
+                    self.st.touch_kb.accents = None;
+                    self.open_soft(What::Keyboard, at.monitor, at.from);
+                    self.look_around();
+                }
+            }
+            Act::KeyDrag => {}
+            Act::KeyTap(act) => {
+                use smooth_core::touch_kb::{self, KeyAction as KA};
+                self.st.touch_kb.flash = Some((act, Instant::now() + Duration::from_millis(115)));
+                self.after(Tick::KeyFlash, 125);
+                match act {
+                    KA::Char(ch) => {
+                        let out = touch_kb::apply_case(ch, self.st.touch_kb.shift.upper());
+                        let (ctrl, alt) = (self.st.touch_kb.ctrl, self.st.touch_kb.alt);
+                        smooth_platform::keys::send_char(out, ctrl, alt);
+                        self.st.touch_kb.shift = self.st.touch_kb.shift.after_char();
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.alt = false;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Backspace => {
+                        let (ctrl, alt) = (self.st.touch_kb.ctrl, self.st.touch_kb.alt);
+                        smooth_platform::keys::send_vk(0x08, ctrl, alt, false);
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.alt = false;
+                    }
+                    KA::Enter => {
+                        let (ctrl, alt) = (self.st.touch_kb.ctrl, self.st.touch_kb.alt);
+                        smooth_platform::keys::send_vk(0x0D, ctrl, alt, false);
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.alt = false;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Space => {
+                        smooth_platform::keys::send_vk(0x20, false, false, false);
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Tab => {
+                        let (ctrl, alt, sh) = (self.st.touch_kb.ctrl, self.st.touch_kb.alt, self.st.touch_kb.shift.upper());
+                        smooth_platform::keys::send_vk(0x09, ctrl, alt, sh);
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.alt = false;
+                    }
+                    KA::Escape => smooth_platform::keys::send_vk(0x1B, false, false, false),
+                    KA::Left => smooth_platform::keys::send_vk(0x25, self.st.touch_kb.ctrl, self.st.touch_kb.alt, self.st.touch_kb.shift.upper()),
+                    KA::Up => smooth_platform::keys::send_vk(0x26, self.st.touch_kb.ctrl, self.st.touch_kb.alt, self.st.touch_kb.shift.upper()),
+                    KA::Right => smooth_platform::keys::send_vk(0x27, self.st.touch_kb.ctrl, self.st.touch_kb.alt, self.st.touch_kb.shift.upper()),
+                    KA::Down => smooth_platform::keys::send_vk(0x28, self.st.touch_kb.ctrl, self.st.touch_kb.alt, self.st.touch_kb.shift.upper()),
+                    KA::Undo => smooth_platform::keys::send_vk(b'Z' as u16, true, false, false),
+                    KA::Shift => self.st.touch_kb.shift = self.st.touch_kb.shift.tap(),
+                    KA::Layer(l) => {
+                        self.st.touch_kb.layer = l;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Ctrl => self.st.touch_kb.ctrl ^= true,
+                    KA::Alt => self.st.touch_kb.alt ^= true,
+                    KA::Accents => {
+                        self.st.touch_kb.show_clips = false;
+                        self.st.touch_kb.accents = if self.st.touch_kb.accents.is_some() { None } else { Some(touch_kb::FRENCH_ACCENTS) };
+                    }
+                    KA::Clipboard => {
+                        self.st.touch_kb.accents = None;
+                        self.st.touch_kb.show_clips ^= true;
+                    }
+                    KA::DockSide => {
+                        let next = match self.st.cfg.touch.keyboard_dock {
+                            smooth_core::config::KeyboardDock::Right => smooth_core::config::KeyboardDock::Left,
+                            smooth_core::config::KeyboardDock::Left => smooth_core::config::KeyboardDock::Right,
+                        };
+                        self.st.touch_kb.floating = false;
+                        self.st.touch_kb.pos = None;
+                        self.set(|c| c.touch.keyboard_dock = next);
+                    }
+                    KA::Compact => {
+                        self.st.touch_kb.floating ^= true;
+                        if !self.st.touch_kb.floating {
+                            self.st.touch_kb.pos = None;
+                        }
+                    }
+                    KA::Dictate => {
+                        if self.dictation.is_some() || self.st.touch_kb.listening {
+                            self.stop_dictation();
+                        } else {
+                            self.st.touch_kb.error = None;
+                            self.st.touch_kb.listening = true;
+                            self.st.touch_kb.partial_speech.clear();
+                            self.dictation = Some(smooth_platform::speech::Dictation::start(self.link.post(jobs::Msg::KbSpeech)));
+                        }
+                    }
+                    KA::Hide => {
+                        self.cancel(Tick::KbAutoHide);
+                        self.st.touch_kb.auto_opened = false;
+                        self.st.touch_kb.dismissed_focus = self.st.touch_kb.last_focus;
+                        self.st.touch_kb.dismissed_at = Some(Instant::now());
+                        self.close(false);
+                        return;
+                    }
+                }
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Act::KeyAccent(ch) => {
+                smooth_platform::keys::send_char(ch, false, false);
+                self.st.touch_kb.shift = self.st.touch_kb.shift.after_char();
+                self.st.touch_kb.accents = None;
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Act::KeyShowAccents(ch) => {
+                let acc = smooth_core::touch_kb::accents_for(ch);
+                if !acc.is_empty() {
+                    self.st.touch_kb.show_clips = false;
+                    self.st.touch_kb.accents = Some(acc);
+                    self.dirty |= topic::KEYBOARD | topic::VIEW;
+                }
+            }
+            Act::KeyPaste(txt) => {
+                smooth_platform::keys::send_text(&txt);
+                self.st.touch_kb.show_clips = false;
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.note(id).cloned();
                 if let Some(notify::Note { click: Some(Click::Tell(words)), aumid, app, .. }) = note.clone().filter(|n| !n.aumid.is_empty()) {
@@ -598,6 +741,7 @@ impl App {
 
             Act::Day(d) => {
                 self.st.day = d;
+                self.st.agenda_scroll = 0.;
                 self.dirty |= topic::VIEW;
             }
             Act::Forecast(n) => {

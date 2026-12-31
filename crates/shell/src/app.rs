@@ -57,6 +57,10 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    TouchHold,
+    Coast,
+    TouchHide,
+    Pane,
     Minute,
     Second,
     /// The next second on the clock of the bar.
@@ -162,6 +166,12 @@ pub enum Tick {
     Start,
     /// Has a program done something about the click on its message?
     Answer,
+    /// Long-press on a touch keyboard key (accent bar or Backspace repeat).
+    KeyHold,
+    /// Clear the brief tactile highlight on a touch keyboard keycap.
+    KeyFlash,
+    /// Debounced auto-hide when focus leaves an editable text control in tablet mode.
+    KbAutoHide,
 }
 
 struct TrayMenu {
@@ -323,6 +333,7 @@ pub struct App {
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
+    pub key_hold: Option<(smooth_core::touch_kb::KeyAction, bool)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Another program's file or text hangs on it, over our windows.
@@ -358,6 +369,7 @@ pub struct App {
     /// The window the wheel went to last, and when.
     pub flipped: Option<(isize, Instant)>,
     pub grab: crate::input::Grab,
+    pub touch: crate::input::touch::State,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
@@ -575,6 +587,7 @@ impl App {
             dictation: None,
             unanswered: None,
             blinks: Default::default(),
+            key_hold: None,
             hover: None,
             edge: None,
             dropping: false,
@@ -594,6 +607,7 @@ impl App {
             steps: Default::default(),
             flipped: None,
             grab: crate::input::Grab::None,
+            touch: Default::default(),
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
@@ -657,6 +671,8 @@ impl App {
             windows_pins: None,
             quit: false,
         };
+        a.st.tablet = os::pointer::tablet(a.st.cfg.touch.tablet_mode);
+        os::text_focus::configure(a.st.cfg.touch.auto_keyboard, a.st.tablet);
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -673,6 +689,7 @@ impl App {
         a.banners();
         wins::watch(a.link.post(Msg::Windows));
         wins::watch_xbox(a.link.post(Msg::Xbox));
+        os::text_focus::watch(a.link.post(Msg::TextFocus));
         os::privacy::watch(a.link.post(Msg::InUse));
         if a.st.cfg.alerts.downloads {
             os::downloads::watch(a.link.post(Msg::Downloaded));
@@ -1188,11 +1205,18 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::Pane => self.check_keyboard(),
             Tick::Look => {
                 // Win+Shift+Arrow moves a window to another screen without a word.
                 let own = self.screens.len() > 1 && self.st.cfg.bar.apps_on != AppsOn::Everywhere;
                 if own && self.st.wins.iter().any(|w| wins::monitor_of(w.hwnd) != w.monitor) {
                     self.windows();
+                }
+                if self.touch.pane_open {
+                    self.check_keyboard();
+                }
+                for s in &mut self.screens {
+                    s.check_strip(&self.st);
                 }
                 self.look_around();
                 // Explorer does not always say so when a strip is gone.
@@ -1205,14 +1229,58 @@ impl App {
                 }
                 self.after(Tick::Look, self.pause());
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => {
+                taskbar::cover_again();
+                for s in &mut self.screens {
+                    s.check_strip(&self.st);
+                }
+            }
+            Tick::TouchHold => self.hold_touch(),
+            Tick::Coast => self.coast_touch(),
+            Tick::TouchHide => self.look_around(),
             Tick::Tip => self.show_tip(),
             Tick::Peek => self.peek_now(),
             Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.ask_lyrics(),
             Tick::Keys => self.media_keys(),
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.panel() != Some(&What::Keyboard) {
+                    self.close(false);
+                }
+            }
+            Tick::KeyHold => {
+                if let Some((act, ref mut fired)) = self.key_hold {
+                    use smooth_core::touch_kb::KeyAction as KA;
+                    match act {
+                        KA::Char(ch) => {
+                            let acc = smooth_core::touch_kb::accents_for(ch);
+                            if !acc.is_empty() {
+                                *fired = true;
+                                self.st.touch_kb.show_clips = false;
+                                self.st.touch_kb.accents = Some(acc);
+                                self.dirty |= topic::KEYBOARD | topic::VIEW;
+                            }
+                        }
+                        KA::Backspace => {
+                            *fired = true;
+                            smooth_platform::keys::send_vk(0x08, false, false, false);
+                            self.st.touch_kb.flash = Some((KA::Backspace, Instant::now() + Duration::from_millis(80)));
+                            self.after(Tick::KeyHold, 75);
+                            self.dirty |= topic::KEYBOARD;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Tick::KeyFlash => {
+                if self.st.touch_kb.flash.is_some_and(|(_, until)| Instant::now() >= until) {
+                    self.st.touch_kb.flash = None;
+                    self.dirty |= topic::KEYBOARD;
+                }
+            }
+            Tick::KbAutoHide => {
+                if self.st.touch_kb.last_focus.is_none() && self.panel() == Some(&What::Keyboard) && self.st.touch_kb.auto_opened && !self.st.touch_kb.dragging && !self.st.touch_kb.listening {
+                    self.st.touch_kb.auto_opened = false;
                     self.close(false);
                 }
             }
@@ -1488,6 +1556,9 @@ impl App {
                 }
             }
             Ev::Settings(what) => {
+                if self.st.tablet != os::pointer::tablet(self.st.cfg.touch.tablet_mode) {
+                    self.tablet_mode();
+                }
                 // SPI_SETDESKWALLPAPER
                 if what == 0x14 {
                     self.wallpaper();
@@ -2412,6 +2483,67 @@ impl App {
                 }
                 self.dirty |= topic::T3CHAT;
             }
+            Msg::KbSpeech(ev) => {
+                use os::speech::Event as SE;
+                match ev {
+                    SE::Started => {
+                        st.touch_kb.listening = true;
+                        st.touch_kb.error = None;
+                    }
+                    SE::Partial(partial) => {
+                        st.touch_kb.partial_speech = partial;
+                    }
+                    SE::Final(phrase) => {
+                        let clean = phrase.trim();
+                        if !clean.is_empty() {
+                            smooth_platform::keys::send_text(&format!("{clean} "));
+                        }
+                        st.touch_kb.partial_speech.clear();
+                    }
+                    SE::Stopped => {
+                        st.touch_kb.listening = false;
+                        st.touch_kb.partial_speech.clear();
+                        self.dictation = None;
+                    }
+                    SE::Error(err) => {
+                        st.touch_kb.listening = false;
+                        st.touch_kb.partial_speech.clear();
+                        st.touch_kb.error = Some(err);
+                        self.dictation = None;
+                    }
+                }
+                self.dirty |= topic::KEYBOARD;
+            }
+            Msg::TextFocus(focus) => match focus {
+                Some(f) => {
+                    self.cancel(Tick::KbAutoHide);
+                    self.st.touch_kb.last_focus = Some(f.key);
+                    // Ignore touch focus bounces right after the user dismissed the keyboard with a finger.
+                    if self.st.touch_kb.dismissed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
+                        return;
+                    }
+                    if f.from_touch || self.st.touch_kb.dismissed_focus.is_some_and(|k| k != f.key) {
+                        self.st.touch_kb.dismissed_focus = None;
+                    }
+                    // Never open simply because the physical keyboard was detached: only on an explicit finger tap in a text field.
+                    if self.st.cfg.touch.auto_keyboard && f.from_touch && self.st.touch_kb.dismissed_focus != Some(f.key) && self.panel().is_none() {
+                        let monitor = if self.screens.iter().any(|s| s.m.id == f.monitor) { f.monitor } else { self.st.main };
+                        let from = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.surface(Slot::Bar(Island::Pill)).map(|sf| sf.rect)).unwrap_or_default();
+                        self.st.touch_kb.auto_opened = true;
+                        self.st.touch_kb.error = None;
+                        self.st.touch_kb.accents = None;
+                        self.open_soft(What::Keyboard, monitor, from);
+                        self.look_around();
+                    }
+                }
+                None => {
+                    self.st.touch_kb.last_focus = None;
+                    self.st.touch_kb.dismissed_focus = None;
+                    if self.panel() == Some(&What::Keyboard) && self.st.touch_kb.auto_opened && !self.st.touch_kb.dragging && !self.st.touch_kb.listening {
+                        self.after(Tick::KbAutoHide, 280);
+                    }
+                }
+            },
             Msg::T3Speech(ev) => {
                 use os::speech::Event as SE;
                 match ev {
@@ -2764,6 +2896,7 @@ impl App {
     }
     pub fn start_over(&mut self) {
         self.end_peek();
+        self.cancel_touch();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
         self.grab = crate::input::Grab::None;
@@ -3220,6 +3353,30 @@ impl App {
         }
     }
 
+    fn tablet_mode(&mut self) {
+        let was_tablet = self.st.tablet;
+        self.st.tablet = os::pointer::tablet(self.st.cfg.touch.tablet_mode);
+        os::text_focus::configure(self.st.cfg.touch.auto_keyboard, self.st.tablet);
+        if !self.st.tablet && was_tablet && self.panel() == Some(&What::Keyboard) {
+            self.cancel(Tick::KbAutoHide);
+            self.st.touch_kb.auto_opened = false;
+            self.close(false);
+        }
+        if !self.st.tablet || self.st.cfg.touch.auto_keyboard {
+            self.touch.pane_open = false;
+            self.touch.checks = 0;
+            self.cancel(Tick::Pane);
+            for s in &mut self.screens {
+                s.keyboard_top = None;
+            }
+        }
+        self.cancel_touch();
+        self.reserve();
+        self.after(Tick::Cover, 1100);
+        self.look_around();
+        self.dirty |= topic::ALL;
+    }
+
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         let foreground = wins::foreground();
@@ -3227,6 +3384,7 @@ impl App {
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
         let mut maximized: Vec<isize> = vec![];
+        let mut compact = Vec::new();
         let on_desktop = wins::is_desktop(front);
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
@@ -3256,6 +3414,9 @@ impl App {
             if std::mem::replace(&mut s.filled, filled) != filled {
                 self.dirty |= topic::VIEW;
             }
+            if self.st.tablet && self.st.cfg.touch.compact_bar {
+                compact.push(s.m.id);
+            }
         }
         let front_is_game = !covered.is_empty() && {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
@@ -3283,15 +3444,19 @@ impl App {
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
-            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
-            if !near && !busy {
+            let near = !covered.contains(&m) && !self.st.handles.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu() || self.touch.active();
+            if !near && !busy && !self.waiting(Tick::TouchHide) {
                 self.revealed = None;
             } else {
                 self.after(Tick::Look, 400);
             }
         }
         self.maximized = maximized;
+        if self.st.handles != compact {
+            self.st.handles = compact;
+            self.dirty |= topic::ALL;
+        }
         self.sync_fullscreen_material();
         let moved = std::mem::replace(&mut self.covered, covered) != self.covered;
         if self.game || changed || moved {
@@ -3308,13 +3473,14 @@ impl App {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = if self.game { taken(&self.covered, id) } else { self.covered.contains(&id) };
+            let compact = self.st.handles.contains(&id) && !self.game && !full;
             if self.screens[n].keep_off(&self.st, full) {
                 self.dirty |= topic::CLOCK;
             }
             let s = &self.screens[n];
-            let away = full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
+            let away = compact || full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
+            if away && !full && !compact && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
                 self.after(Tick::Look, 400);
             }
@@ -3324,20 +3490,28 @@ impl App {
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
-            // A screenshot preview can float above the pill while the other islands stay hidden.
+            // Full-width bottom keyboard & floating keyboard keep the compact tablet bar sleek;
+            // Left/Right docked keyboard fuses directly into the full taskbar row beside Apps & Status.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
+            let kb_pop = panel.is_some() && self.panel() == Some(&What::Keyboard) && (self.st.touch_kb.floating || crate::views::keyboard::effective_dock(&self.st) == KeyboardDockMode::Full);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let island = self.st.notif_islands.iter().any(|i| !full && i.shows_on(id));
             let side = Side::of(Scene {
                 away,
+                compact,
                 revealed: self.revealed == Some(id),
-                used: called || panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || island || s.card(&self.st).is_some() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                used: called || panel == Some(false) && !shot && !kb_pop || panel.is_none() && menu,
+                middle: panel == Some(true) || kb_pop || cargo || island || s.card(&self.st).is_some() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(id, full),
             });
-            if s.side != side {
-                let back = matches!((s.side, side), (Side::Gone | Side::Panel, Side::Here | Side::Pill) | (Side::Pill, Side::Here)) && self.live_glass();
+            let handle = side == Side::Compact;
+            if self.screens[n].handle != handle {
+                self.screens[n].handle = handle;
+                self.dirty |= topic::ALL;
+            }
+            if self.screens[n].side != side {
+                let back = matches!((self.screens[n].side, side), (Side::Gone | Side::Panel, Side::Here | Side::Pill) | (Side::Pill, Side::Here)) && self.live_glass();
                 if back {
                     self.expect_bar(id);
                     // A panel does not wait: it brings its own picture.
@@ -3414,6 +3588,7 @@ impl App {
     fn power(&mut self) -> bool {
         let before = self.st.battery;
         let b = power::battery();
+        jobs::glass_on_battery(b.is_some_and(|b| !b.plugged));
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
@@ -3595,6 +3770,7 @@ impl App {
                 }
                 self.st.day = self.st.today();
                 self.st.unfolded = None;
+                self.st.agenda_scroll = 0.;
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
@@ -3675,6 +3851,11 @@ impl App {
             self.st.t3_chat.listening = false;
             self.st.t3_chat.partial_speech.clear();
             self.dirty |= topic::T3CHAT;
+        }
+        if self.st.touch_kb.listening || !self.st.touch_kb.partial_speech.is_empty() {
+            self.st.touch_kb.listening = false;
+            self.st.touch_kb.partial_speech.clear();
+            self.dirty |= topic::KEYBOARD;
         }
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
@@ -4528,6 +4709,15 @@ impl App {
         }
         if (was.bar.maximized_shade - now.bar.maximized_shade).abs() > f32::EPSILON {
             self.sync_maximized_shade(true);
+        }
+        if was.touch.tablet_mode != now.touch.tablet_mode
+            || was.touch.compact_bar != now.touch.compact_bar
+            || was.touch.auto_keyboard != now.touch.auto_keyboard
+            || was.touch.palm_rejection != now.touch.palm_rejection
+            || was.touch.tablet_utility_island != now.touch.tablet_utility_island
+            || was.touch.direct_scrub_sliders != now.touch.direct_scrub_sliders
+        {
+            self.tablet_mode();
         }
         if was.home.prefer_spotify != now.home.prefer_spotify {
             let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));

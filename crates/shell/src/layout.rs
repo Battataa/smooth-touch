@@ -3,7 +3,7 @@ use crate::state::{Pill, State, What};
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Corner, Edge, Island, Zone};
+use smooth_core::config::{AtRest, Bar, Corner, Edge, Island, KeyboardDock, Zone};
 use smooth_core::layout::{fit_apps, grow, make_room, rows, Item, Placed, Seat};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -11,9 +11,15 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
 pub const MARGIN: f32 = 8.0;
+/// The slim strip kept free for the floating collapsed tablet bar.
+pub const COMPACT_STRIP: f32 = 34.0;
 /// How deep the strip is that is kept free for the bar.
 pub fn strip(st: &State) -> f32 {
-    st.cfg.bar.distance + bar::PILL_H + 4.0
+    if st.tablet && st.cfg.touch.compact_bar {
+        COMPACT_STRIP
+    } else {
+        st.cfg.bar.distance + bar::PILL_H + 4.0
+    }
 }
 
 /// Are there apps the bar of a screen has no room for?
@@ -36,11 +42,18 @@ pub fn mirrored(st: &State) -> bool {
 /// in `ctx.apps`. `grown`: an island that has turned into a panel of that size; the others make room for it. Beside an
 /// upright bar there is room enough without that.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    islands_with_kb(st, sh, ctx, grown, None)
+}
+
+/// Like [`islands`], but when the touch keyboard is docked in the taskbar (`kb_dock`), places it
+/// on the requested Left or Right side of the bar while keeping the Apps bubble beside it.
+pub fn islands_with_kb(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, kb_dock: Option<KeyboardDock>) -> Vec<(Island, Rect)> {
     let bar = &st.cfg.bar;
     let (edge, margin) = (bar.edge, bar.distance);
     let (width, grown) = (edge.turn((ctx.w, ctx.h)).0, grown.filter(|_| !edge.upright()));
     // A panel brings its island along, also where that is not shown.
-    let order: Vec<_> = bar.islands().filter(|i| st.on_screen(*i, ctx.monitor) || grown.is_some_and(|g| g.0 == *i)).collect();
+    let utility = (st.tablet && st.cfg.touch.tablet_utility_island).then_some(Island::Utility);
+    let order: Vec<_> = bar.islands().filter(|i| st.on_screen(*i, ctx.monitor) || grown.is_some_and(|g| g.0 == *i)).chain(utility).collect();
     let at = |i: Island| order.iter().position(|o| *o == i).unwrap_or(0);
     let from_pill = |i: Island| at(i).abs_diff(at(Island::Pill));
     let long = |ctx: Ctx, i: Island| match i {
@@ -62,7 +75,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (if apps { bar::ends(st) * 2.0 + always } else { 0.0 }, width - margin * 2.0 - others - titles);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
+        ctx.apps = fit_apps(n, bar::slot(st), least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
@@ -76,18 +89,64 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = long(*ctx, Island::Apps);
     }
-    let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
+    if let (Some(side), Some((Island::Pill, kb_size))) = (kb_dock, grown) {
+        if let Some(pos) = items.iter().position(|i| i.kind == Island::Pill) {
+            let pill = items.remove(pos);
+            match side {
+                KeyboardDock::Left => items.insert(0, pill),
+                KeyboardDock::Right => items.push(pill),
+            }
+        }
+        let max_row = (width - margin * 2.0).max(kb_size.0);
+        loop {
+            let need: f32 = items.iter().map(|i| if i.kind == Island::Pill { kb_size.0 } else { i.w }).sum::<f32>() + (items.len().saturating_sub(1) as f32) * GAP;
+            if need <= max_row {
+                break;
+            }
+            let apps_idx = items.iter().position(|i| i.kind == Island::Apps).unwrap_or(0);
+            let Some(out) = items.iter().enumerate().filter(|(_, i)| !i.kind.fixed()).max_by_key(|(idx, _)| idx.abs_diff(apps_idx)).map(|(_, i)| i.kind) else {
+                break;
+            };
+            items.retain(|i| i.kind != out);
+        }
+    }
+    let [left, middle, right] = if let Some(side) = kb_dock {
+        let mut l = Vec::new();
+        let mut m = Vec::new();
+        let mut r = Vec::new();
+        for item in &items {
+            if item.kind == Island::Pill {
+                match side {
+                    KeyboardDock::Left => l.push(*item),
+                    KeyboardDock::Right => r.push(*item),
+                }
+            } else {
+                match bar.zone(item.kind) {
+                    Some(Zone::Left) => l.push(*item),
+                    Some(Zone::Right) => r.push(*item),
+                    _ => m.push(*item),
+                }
+            }
+        }
+        [l, m, r]
+    } else {
+        Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z) || (z == Zone::Middle && i.kind == Island::Utility)).copied().collect::<Vec<_>>())
+    };
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
     if let Some((i, s)) = grown {
         // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
-        let hold = match bar.zone(i) {
-            Some(Zone::Left) => 0.0,
-            Some(Zone::Right) => 1.0,
-            _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
-            _ => match at(i).cmp(&at(Island::Pill)) {
-                Ordering::Less => 1.0,
-                Ordering::Equal => 0.5,
-                Ordering::Greater => 0.0,
+        let hold = match (kb_dock, i) {
+            (Some(KeyboardDock::Left), Island::Pill) => 0.0,
+            (Some(KeyboardDock::Right), Island::Pill) => 1.0,
+            _ => match bar.zone(i) {
+                Some(Zone::Left) => 0.0,
+                Some(Zone::Right) => 1.0,
+                _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
+                _ => match at(i).cmp(&at(Island::Pill)) {
+                    Ordering::Less => 1.0,
+                    Ordering::Equal => 0.5,
+                    Ordering::Greater => 0.0,
+                },
             },
         };
         placed = grow(&placed, i, s.0, hold, width, GAP, margin);
@@ -99,6 +158,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             _ if p.kind == Island::Pill && !edge.upright() => bar::pill_height(st, ctx.monitor),
             _ => rest,
         };
+        let deep = if st.tablet { deep.max(46. / (st.cfg.general.size / 100.0)) } else { deep };
         // Panels grow away from the edge.
         (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
     };
@@ -829,6 +889,25 @@ mod tests {
                 assert_eq!((pill.off, seat(v[0].1).at, last), (distance, distance, distance), "{edge:?}");
                 assert_eq!(strip(&st) - pill.far(), 4.0, "the windows end just above it");
             }
+        }
+    }
+    #[test]
+    fn docked_keyboard_places_on_left_or_right_and_keeps_apps_visible() {
+        let sh = shared();
+        for w in [1920.0, 1260.0, 960.0] {
+            let (mut ctx, st) = screen(w, 864.0);
+            let kb = (496.0, 281.0);
+            let left = islands_with_kb(&st, &sh, &mut ctx, Some((Island::Pill, kb)), Some(KeyboardDock::Left));
+            let kb_l = left.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+            let apps_l = left.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+            assert!(kb_l.right() <= apps_l.x, "left dock should keep Apps to the right on {w}: kb={kb_l:?} apps={apps_l:?}");
+            assert!(kb_l.x >= MARGIN && apps_l.right() <= w - MARGIN);
+
+            let right = islands_with_kb(&st, &sh, &mut ctx, Some((Island::Pill, kb)), Some(KeyboardDock::Right));
+            let kb_r = right.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+            let apps_r = right.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+            assert!(apps_r.right() <= kb_r.x, "right dock should keep Apps to the left on {w}: apps={apps_r:?} kb={kb_r:?}");
+            assert!(apps_r.x >= MARGIN && kb_r.right() <= w - MARGIN);
         }
     }
 }

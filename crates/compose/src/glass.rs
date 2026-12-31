@@ -63,6 +63,7 @@ pub struct Liquid {
     pub border: f32,
 }
 
+#[derive(Clone)]
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     /// None at all, if nobody wants one.

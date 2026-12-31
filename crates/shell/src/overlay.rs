@@ -76,6 +76,15 @@ pub fn floats(st: &State, w: &What) -> bool {
 }
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, p: &Panel) -> Option<Island> {
+    if matches!(p.what, What::Widget(Island::Ai)) {
+        // Keep the T3 Code / AI drawer attached directly to the taskbar rather than floating detached.
+        return Some(Island::Ai);
+    }
+    if matches!(p.what, What::Keyboard) {
+        // Left/Right docked fuses directly into the taskbar beside Apps & Status;
+        // Full-width & Floating live in Slot::Pop.
+        return (!st.touch_kb.floating && views::keyboard::effective_dock(st) != KeyboardDockMode::Full).then_some(Island::Pill);
+    }
     if floats(st, &p.what) {
         None
     } else {
@@ -142,7 +151,7 @@ fn beside(old: &What, new: &What, was: f32, now: f32) -> f32 {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Keyboard => Some(Island::Pill),
         What::Quick(_) | What::Calendar => Some(Island::Status),
         _ => layout::widget_owner(w),
     }
@@ -238,6 +247,8 @@ fn pin(desk: &ContainerVisual, edge: Edge, m: &Monitor) -> Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Here,
+    /// Floating collapsed tablet bar: centered grab handle and compact status pill.
+    Compact,
     /// Only the pill, because it has something to say.
     Pill,
     /// Nothing of it, but there is a panel in the middle of the screen.
@@ -251,6 +262,8 @@ pub enum Side {
 pub struct Scene {
     /// The bar is not wanted right now.
     pub away: bool,
+    /// Collapsed floating tablet bar (handle + compact status).
+    pub compact: bool,
     /// The pointer called it back.
     pub revealed: bool,
     /// Something belonging to the bar is open.
@@ -263,6 +276,7 @@ impl Side {
         match s {
             _ if !s.away || s.revealed || s.used => Side::Here,
             _ if s.news => Side::Pill,
+            _ if s.compact => Side::Compact,
             _ if s.middle => Side::Panel,
             _ => Side::Gone,
         }
@@ -270,7 +284,7 @@ impl Side {
     pub fn shows(self, i: Island) -> bool {
         match self {
             Side::Here => true,
-            Side::Pill => i == Island::Pill,
+            Side::Compact | Side::Pill => i == Island::Pill,
             Side::Panel | Side::Gone => false,
         }
     }
@@ -377,6 +391,11 @@ pub struct Overlay {
     held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
+    pub handle: bool,
+    /// Extra bottom work-area height (in DIPs) reserved when the full-width touch keyboard is open,
+    /// so maximized windows (T3 Code, Discord, Edge…) lift cleanly above the keyboard.
+    kb_reserve: f32,
+    pub keyboard_top: Option<i32>,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
     /// What was out of sight goes to its new place unseen.
@@ -493,6 +512,9 @@ impl Overlay {
             shot_flight: None,
             held: None,
             region: vec![],
+            handle: false,
+            kb_reserve: 0.0,
+            keyboard_top: None,
             side: if covered { Side::Gone } else { Side::Here },
             alone: false,
             unseen: false,
@@ -748,14 +770,16 @@ impl Overlay {
         if self.side == Side::Gone {
             return;
         }
-        for (i, s) in &self.bar {
+        for (i, s) in &mut self.bar {
+            s.base_liquid = Some(liq);
             if self.side.shows(*i) && s.glass.visible() {
-                let _ = s.glass.update_liquid(liq);
+                let _ = s.glass.update_liquid(crate::surface::liquid_for(&s.what, liq));
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten().chain(self.notif_islands.iter().map(|e| &e.surface)) {
+        for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip].into_iter().flatten().chain(self.notif_islands.iter_mut().map(|e| &mut e.surface)) {
+            s.base_liquid = Some(liq);
             if s.glass.visible() {
-                let _ = s.glass.update_liquid(liq);
+                let _ = s.glass.update_liquid(crate::surface::liquid_for(&s.what, liq));
             }
         }
     }
@@ -766,7 +790,7 @@ impl Overlay {
             self.forget_strip();
             return;
         }
-        let deep = (layout::strip(st) * self.scale).round() as i32;
+        let deep = ((layout::strip(st) + self.kb_reserve) * self.scale).round() as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, deep);
     }
     /// Reserve the strip again if Explorer dropped it from this screen's work area. As a new one, since the old one may still
@@ -776,7 +800,7 @@ impl Overlay {
         if self.strip.is_none() || !smooth_platform::taskbar::calm(Duration::from_secs(1)) {
             return;
         }
-        let deep = (layout::strip(st) * self.scale).round() as i32;
+        let deep = ((layout::strip(st) + self.kb_reserve) * self.scale).round() as i32;
         let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
         if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, deep)) {
             self.strip = None;
@@ -785,7 +809,7 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let r = strip_rect(&self.m, self.edge, ((st.cfg.bar.distance + views::bar::PILL_H) * self.scale).round() as i32);
+        let r = strip_rect(&self.m, self.edge, ((layout::strip(st) + 4.0 - layout::MARGIN) * self.scale).round() as i32);
         (r.left, r.top, r.right, r.bottom)
     }
     pub fn forget_strip(&mut self) {
@@ -893,15 +917,32 @@ impl Overlay {
 
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
-        let sh = self.gfx.shared.clone();
+        let full_h = self.m.h as f32 / self.scale;
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let kb_mode = views::keyboard::effective_dock(st);
+        let kb_full = panel.as_ref().is_some_and(|p| p.what == What::Keyboard && !st.touch_kb.floating && kb_mode == KeyboardDockMode::Full);
+        let kb_lift = if kb_full && st.cfg.bar.edge == Edge::Bottom { views::keyboard::size(st, Ctx { h: full_h, ..self.ctx }).1 + layout::MARGIN + 6.0 } else { 0.0 };
+        if (self.kb_reserve - kb_lift).abs() > 1.0 {
+            self.kb_reserve = kb_lift;
+            if self.strip.is_some() {
+                self.reserve(st, true);
+            }
+        }
+        let avail_h = (self.keyboard_top.map(|y| y - self.m.y).unwrap_or(self.m.h).clamp(self.m.h / 3, self.m.h)) as f32 / self.scale;
+        self.ctx.h = (avail_h - kb_lift).max(full_h / 3.0);
+        let sh = self.gfx.shared.clone();
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)), at: None });
         // Where its island is not on the bar at all, a panel floats.
-        let owner = |p: &Panel| grows_from(st, p).filter(|i| st.cfg.bar.zone(*i).is_some());
+        let owner = |p: &Panel| grows_from(st, p).filter(|i| st.cfg.bar.zone(*i).is_some() || *i == Island::Pill);
         let grown = panel.as_ref().and_then(|p| owner(p).map(|i| (i, views::grown(st, &sh, self.ctx, i, &p.what))));
         let edge = self.edge;
-        let mut places = arrange(st, &sh, &mut self.ctx, panel.as_ref(), grown);
+        let kb_dock = panel.as_ref().filter(|p| p.what == What::Keyboard && !st.touch_kb.floating).and(match kb_mode {
+            KeyboardDockMode::Left => Some(smooth_core::config::KeyboardDock::Left),
+            KeyboardDockMode::Right => Some(smooth_core::config::KeyboardDock::Right),
+            KeyboardDockMode::Full => None,
+        });
+        let mut places = if kb_dock.is_some() { layout::islands_with_kb(st, &sh, &mut self.ctx, grown, kb_dock) } else { arrange(st, &sh, &mut self.ctx, panel.as_ref(), grown) };
         // The buttons of an island stay in sight when it turns into a panel.
         let row = grown.filter(|g| views::keeps_row(st, self.ctx.monitor, g.0)).map(|(_, s)| layout::row(rect(0.0, 0.0, s.0, s.1), st.cfg.bar.edge));
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
@@ -913,6 +954,15 @@ impl Overlay {
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1 = edge.slide(p.1, layout::alone(st, self.ctx, edge.turn((p.1.w, p.1.h)).0));
+            }
+        }
+        if self.handle && grown.is_none() {
+            let bottom = st.cfg.bar.edge == Edge::Bottom;
+            if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
+                let h = views::bar::COMPACT_H;
+                let w = (self.ctx.w - layout::MARGIN * 2.0).max(160.0).round();
+                let y = if bottom { self.ctx.h - h - 4.0 } else { 4.0 };
+                p.1 = rect(layout::MARGIN, y, w, h);
             }
         }
         let held = shown.held.filter(|h| h.0 == self.m.id).map(|h| (h.1, h.2));
@@ -1084,7 +1134,24 @@ impl Overlay {
             s.glass.swell(&self.lens, ((side * self.scale).round(), (high * self.scale).round(), round * self.scale))?;
         }
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
-        let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);
+        let rect_of = |p: &Panel| match &p.what {
+            What::Keyboard => {
+                let s = views::keyboard::size(st, Ctx { h: full_h, ..cx.ctx });
+                let max_x = (cx.ctx.w - s.0 - layout::MARGIN).max(layout::MARGIN);
+                let max_y = (full_h - s.1 - layout::MARGIN).max(layout::MARGIN);
+                if !st.touch_kb.floating {
+                    let y = if st.cfg.bar.edge == Edge::Bottom { max_y } else { layout::strip(st) + 8.0 };
+                    rect(layout::MARGIN, y.round(), s.0, s.1)
+                } else {
+                    let (x, y) = match st.touch_kb.pos {
+                        Some((px, py)) => (px.clamp(layout::MARGIN, max_x).round(), py.clamp(layout::MARGIN, max_y).round()),
+                        None => (((cx.ctx.w - s.0) / 2.0).clamp(layout::MARGIN, max_x).round(), (full_h - s.1 - layout::strip(st) - 12.0).clamp(layout::MARGIN, max_y).round()),
+                    };
+                    rect(x, y, s.0, s.1)
+                }
+            }
+            _ => place_of(st, &sh, cx.ctx, p, apps),
+        };
         // Start itself stays in the bar or the popover. Its folder gets the sheet above it.
         let mut sheet = floating(&panel, true);
         let mut folder_icon = None;
@@ -1116,7 +1183,7 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
-                    let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
+                    let jump = (matches!(p.what, What::Menu(_)) && s.what != p.what) || (p.what == What::Keyboard && st.touch_kb.dragging);
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || previews(&s.what, &p.what) || matches!((&s.what, &p.what), (What::Tip(_), What::Tip(_)));
                     let spring = if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) };
@@ -1741,6 +1808,39 @@ impl Overlay {
         let f = self.surface(s)?;
         f.page.edge(x - f.rect.x, y - f.rect.y)
     }
+    pub fn card_feedback(&self, dy: f32, _at: (i32, i32)) {
+        if let Some(card) = &self.cargo {
+            let _ = card.glass.root.SetOpacity(1. - (-dy / 180.).clamp(0., 0.65));
+        }
+    }
+    /// Redirect only a finger near a small control. Exact hits retain priority.
+    pub fn touch_point(&self, st: &State, raw: (i32, i32)) -> (i32, i32) {
+        let (x, y) = self.point(raw.0, raw.1);
+        let Some((slot, None)) = self.hit(st, x, y) else { return raw };
+        let Some(s) = self.surface(slot) else { return raw };
+        let nearest = s
+            .page
+            .order()
+            .into_iter()
+            .filter_map(|p| {
+                let r = s.page.place(p)?;
+                if matches!(p, Place::Body(_)) && !s.page.in_view(p, r) {
+                    return None;
+                }
+                let r = r.offset(s.rect.x, s.rect.y);
+                if !smooth_core::tablet::target(r, st.cfg.general.size / 100.0).contains(x, y) {
+                    return None;
+                }
+                let q = (x.clamp(r.x, r.right() - 0.01_f32.min(r.w)), y.clamp(r.y, r.bottom() - 0.01_f32.min(r.h)));
+                Some(((x - q.0).hypot(y - q.1), r))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map_or(raw, |(_, r)| ((r.cx() * self.scale).round() as i32, (r.cy() * self.scale).round() as i32))
+    }
+    pub fn pull_bar(&self, offset: f32, spring: Option<smooth_motion::Spring>) {
+        let _ = smooth_compose::glass::go(&self.bars, windows::core::h!("Offset.Y"), None, offset * self.scale, spring, Duration::ZERO);
+    }
+    pub fn glint(&self, _slot: Slot, _at: Option<(f32, f32)>) {}
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
@@ -2474,9 +2574,10 @@ mod tests {
             for what in [What::Widget(Island::Apps), What::Windows("a".into())] {
                 assert_eq!(grows_from(&st, &open(what.clone())), None);
             }
-            for i in [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::ScreenTime, Island::Wallpaper] {
+            for i in [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::ScreenTime, Island::Wallpaper] {
                 assert_eq!(grows_from(&st, &open(What::Widget(i))), (!floating).then_some(i), "{i:?}");
             }
+            assert_eq!(grows_from(&st, &open(What::Widget(Island::Ai))), Some(Island::Ai));
         }
         // An upright bar is too narrow to grow into a panel.
         for edge in [Edge::Left, Edge::Right] {
@@ -2531,5 +2632,15 @@ mod tests {
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
+
+        let compact = Scene { away: true, compact: true, ..Default::default() };
+        assert_eq!(Side::of(compact), Side::Compact);
+        assert_eq!(Side::of(Scene { middle: true, ..compact }), Side::Compact);
+        assert_eq!(Side::of(Scene { news: true, ..compact }), Side::Pill);
+        assert_eq!(Side::of(Scene { revealed: true, ..compact }), Side::Here);
+        assert_eq!(Side::of(Scene { used: true, ..compact }), Side::Here);
+        assert!(Side::Compact.shows(Island::Pill));
+        assert!(!Side::Compact.shows(Island::Status));
+        assert!(!Side::Compact.shows(Island::Apps));
     }
 }

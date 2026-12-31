@@ -592,7 +592,7 @@ fn ramp(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, all: &mut Vec<Ramp>, to: 
     let (w, h) = (at.right - at.left, at.bottom - at.top);
     let mut m = D3D11_MAPPED_SUBRESOURCE::default();
     let free = |r: &Ramp, m: &mut D3D11_MAPPED_SUBRESOURCE| unsafe { ctx.Map(&r.tex, 0, D3D11_MAP_WRITE, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(m)).is_ok() };
-    let found = all.iter().position(|r| (r.w, r.h) == (w, h) && free(r, &mut m));
+    let found = all.iter().position(|r| r.w >= w && r.h >= h && free(r, &mut m));
     let r = match found {
         Some(i) => all.remove(i),
         None => {
@@ -624,9 +624,10 @@ fn ramp(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, all: &mut Vec<Ramp>, to: 
     for (y, l) in bgra.chunks_exact(line).take(h as usize).enumerate() {
         unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), (m.pData as *mut u8).add(y * m.RowPitch as usize), line) };
     }
+    let src_box = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
     unsafe {
         ctx.Unmap(&r.tex, 0);
-        ctx.CopySubresourceRegion(to, 0, at.left, at.top, 0, &r.tex, 0, None);
+        ctx.CopySubresourceRegion(to, 0, at.left, at.top, 0, &r.tex, 0, Some(&src_box));
     }
     all.push(r);
     Some(())

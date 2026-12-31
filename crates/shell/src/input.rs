@@ -1,4 +1,5 @@
 //! The mouse and the keyboard.
+pub mod touch;
 use crate::acts::At;
 use crate::app::{new_frame, App, Tick};
 use crate::drop::{self, Does, Hint, Load};
@@ -73,6 +74,22 @@ pub enum Grab {
     Beside,
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
+    /// Touch keyboard being dragged along the taskbar (Left/Right) or lifted to float freely.
+    Keyboard {
+        gx: f32,
+        gy: f32,
+        sx: f32,
+        sy: f32,
+        active: bool,
+    },
+    /// iOS/iPadOS-style Spacebar trackpad: tap inserts space, horizontal slide glides cursor.
+    SpaceTrackpad {
+        start_x: f32,
+        anchor_x: f32,
+        active: bool,
+        slot: Slot,
+        from: Rect,
+    },
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -139,9 +156,18 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
+        if matches!(e, Ev::PenDown(..) | Ev::Press(..) | Ev::Wheel(..) | Ev::Key(..)) {
+            self.cancel_touch();
+        }
         match e {
+            Ev::Pen(x, y, ms) => self.touch.pen = Some((x, y, ms)),
+            Ev::PenDown(h, x, y) => {
+                self.press(h, Button::Left, x, y);
+                self.touch.ink = matches!(self.grab, Grab::Press { slot: Slot::Bar(Island::Pill), take: Some(_), .. });
+            }
+            Ev::PointerTouch(h, t) => self.touch_input(h, t),
             // The pointer has not moved then, only what is under it.
-            Ev::Move(..) | Ev::Leave(_) if self.finger.is_some() => {}
+            Ev::Move(..) | Ev::Leave(_) if self.finger.is_some() || self.touch.active() => {}
             Ev::Move(h, x, y) => {
                 self.touched = None;
                 self.moved(h, x, y)
@@ -154,7 +180,10 @@ impl App {
                     }
                 }
             }
-            Ev::Press(h, b, x, y) => self.press(h, b, x, y),
+            Ev::Press(h, b, x, y) => {
+                self.touch.ink = false;
+                self.press(h, b, x, y)
+            }
             Ev::Release(h, b, x, y) => self.release(h, b, x, y),
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
@@ -175,7 +204,7 @@ impl App {
     fn at_the_edge(&mut self, n: usize) {
         // What is full screen has the edge to itself: a video has buttons there, and in a game the
         // pointer goes anywhere without being seen.
-        if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
+        if matches!(self.screens[n].side, Side::Here | Side::Compact) || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
         // It has been called already and only waits for its picture. Another light would be seen as a flicker.
@@ -332,6 +361,93 @@ impl App {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
                 self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
             }
+            Grab::Keyboard { gx, gy, sx, sy, active } => {
+                let (mut gx, gy, sx, sy, mut active) = (*gx, *gy, *sx, *sy, *active);
+                let s = &self.screens[n];
+                let mon = s.m.id;
+                let full_h = s.m.h as f32 / s.scale;
+                let full_ctx = crate::ui::Ctx { h: full_h, ..s.ctx };
+                let dist = (x - sx).hypot(y - sy);
+                let away = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { sy - y } else { y - sy };
+                let cur_dock = crate::views::keyboard::effective_dock(&self.st);
+                if !self.st.touch_kb.floating {
+                    if away > 48.0 {
+                        // Lift upward to detach into a free-floating iPadOS mini-keyboard.
+                        let old_w = crate::views::keyboard::size(&self.st, full_ctx).0.max(1.0);
+                        let ratio = (gx / old_w).clamp(0.15, 0.85);
+                        if self.shown.held.is_some_and(|(_, i, _)| i == Island::Pill) {
+                            self.shown.held = None;
+                        }
+                        self.st.touch_kb.floating = true;
+                        let new_w = crate::views::keyboard::size(&self.st, full_ctx).0;
+                        gx = new_w * ratio;
+                        self.grab = Grab::Keyboard { gx, gy, sx, sy, active: true };
+                        self.st.touch_kb.dragging = true;
+                        self.st.touch_kb.dock_x = None;
+                        self.st.touch_kb.pos = Some((x - gx, y - gy));
+                        self.dirty |= topic::KEYBOARD | topic::VIEW;
+                    } else if cur_dock == KeyboardDockMode::Full {
+                        // Sliding horizontally off full-width fuses into the taskbar on Left or Right.
+                        if (x - sx).abs() > 36.0 {
+                            let next = if x < sx { KeyboardDockMode::Left } else { KeyboardDockMode::Right };
+                            self.st.touch_kb.dock_mode = Some(next);
+                            let new_w = crate::views::keyboard::size(&self.st, full_ctx).0;
+                            gx = new_w / 2.0;
+                            active = true;
+                            self.grab = Grab::Keyboard { gx, gy, sx, sy, active };
+                            self.st.touch_kb.dragging = true;
+                            let min_cx = crate::layout::MARGIN + new_w / 2.0;
+                            let max_cx = (full_ctx.w - crate::layout::MARGIN - new_w / 2.0).max(min_cx);
+                            let cx = (x - gx + new_w / 2.0).clamp(min_cx, max_cx);
+                            self.shown.held = Some((mon, Island::Pill, cx));
+                            self.st.touch_kb.dock_x = Some(cx - new_w / 2.0);
+                            self.dirty |= topic::KEYBOARD | topic::VIEW;
+                        }
+                    } else if active || dist > 5.0 {
+                        // Glide smoothly along the bottom taskbar (Left <-> Center Full <-> Right).
+                        active = true;
+                        self.grab = Grab::Keyboard { gx, gy, sx, sy, active };
+                        self.st.touch_kb.dragging = true;
+                        let kb_w = crate::views::keyboard::size(&self.st, full_ctx).0;
+                        let min_cx = crate::layout::MARGIN + kb_w / 2.0;
+                        let max_cx = (full_ctx.w - crate::layout::MARGIN - kb_w / 2.0).max(min_cx);
+                        let cx = (x - gx + kb_w / 2.0).clamp(min_cx, max_cx);
+                        self.shown.held = Some((mon, Island::Pill, cx));
+                        self.st.touch_kb.dock_x = Some(cx - kb_w / 2.0);
+                        if cx < full_ctx.w * 0.42 {
+                            self.st.touch_kb.dock_mode = Some(KeyboardDockMode::Left);
+                        } else if cx > full_ctx.w * 0.58 {
+                            self.st.touch_kb.dock_mode = Some(KeyboardDockMode::Right);
+                        }
+                        self.dirty |= topic::KEYBOARD | topic::VIEW;
+                    }
+                } else {
+                    self.st.touch_kb.dragging = true;
+                    self.st.touch_kb.pos = Some((x - gx, y - gy));
+                    self.dirty |= topic::KEYBOARD | topic::VIEW;
+                }
+            }
+            Grab::SpaceTrackpad { start_x, anchor_x, active, slot, from } => {
+                let (start_x, mut anchor_x, mut active, slot, from) = (*start_x, *anchor_x, *active, *slot, *from);
+                if !active && (x - start_x).abs() >= 10.0 {
+                    active = true;
+                    anchor_x = x;
+                    self.st.touch_kb.trackpad = true;
+                    self.dirty |= topic::KEYBOARD;
+                }
+                if active {
+                    let ctrl = self.st.touch_kb.ctrl;
+                    while x - anchor_x >= 14.0 {
+                        keys::send_vk(0x27, ctrl, false, false);
+                        anchor_x += 14.0;
+                    }
+                    while anchor_x - x >= 14.0 {
+                        keys::send_vk(0x25, ctrl, false, false);
+                        anchor_x -= 14.0;
+                    }
+                }
+                self.grab = Grab::SpaceTrackpad { start_x, anchor_x, active, slot, from };
+            }
         }
     }
 
@@ -386,7 +502,9 @@ impl App {
         // The keyboard belongs to another program, so nobody tells us about its keys.
         self.later(Tick::Haul, 60);
         if util::pressed(VK_ESCAPE) || !wins::exists(c.win) {
-            win::capture(None);
+            if !self.touch.dispatch {
+                win::capture(None);
+            }
             return self.let_go();
         }
         c.at = self.last;
@@ -573,7 +691,7 @@ impl App {
         };
         // The pictures of its windows are what one points at an app for.
         let rest = if calling { 1000 } else { [450, 250][windows.is_some() as usize] };
-        if self.soft {
+        if self.soft && self.panel() != Some(&What::Keyboard) {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().and_then(|p| p.owner()) == Some(i)));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
@@ -663,7 +781,7 @@ impl App {
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             // One inside it leaves it open, or nobody could reach its buttons.
-            if self.soft && slot != Slot::Pop {
+            if self.soft && slot != Slot::Pop && self.panel() != Some(&What::Keyboard) {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r, at: None });
@@ -676,7 +794,9 @@ impl App {
         self.dropping = false;
         if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. }) {
             // Any other button means "never mind".
-            win::capture(None);
+            if !self.touch.dispatch {
+                win::capture(None);
+            }
             return self.let_go();
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -735,6 +855,17 @@ impl App {
             return self.scroll_to(n, slot, y - d);
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if button == Button::Left {
+                if let Some(surface) = self.screens[n].surface(slot) {
+                    if surface.what == What::Keyboard {
+                        if !self.touch.dispatch {
+                            win::capture(Some(h));
+                        }
+                        self.grab = Grab::Keyboard { gx: x - surface.rect.x, gy: y - surface.rect.y, sx: x, sy: y, active: false };
+                        return;
+                    }
+                }
+            }
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
                 self.resume_tray_input(h);
                 self.set_field(None);
@@ -773,7 +904,9 @@ impl App {
         if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_))) && wins::foreground() != h {
             self.keep_open(h);
         }
-        win::capture(Some(h));
+        if !self.touch.dispatch {
+            win::capture(Some(h));
+        }
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
@@ -789,8 +922,16 @@ impl App {
                 self.pick_accent_wheel(r, x, y);
                 Grab::AccentWheel(r)
             }
+            (Act::KeyDrag, Button::Left) => {
+                let kb_rect = self.screens[n].surface(slot).map(|s| s.rect).unwrap_or(r);
+                Grab::Keyboard { gx: x - kb_rect.x, gy: y - kb_rect.y, sx: x, sy: y, active: false }
+            }
+            (Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), Button::Left) => Grab::SpaceTrackpad { start_x: x, anchor_x: x, active: false, slot, from: r },
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
+                if self.touch.dispatch && self.st.tablet && !self.run.hands_off {
+                    self.invoke_keyboard(h);
+                }
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
@@ -798,6 +939,19 @@ impl App {
                 let child_btn = matches!(spot.act, Act::Media(_) | Act::TimerPause);
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) && !child_btn {
                     self.squeeze(n, slot, true);
+                }
+                if button == Button::Left {
+                    if let Act::KeyTap(act) = spot.act {
+                        let holdable = match act {
+                            smooth_core::touch_kb::KeyAction::Backspace => true,
+                            smooth_core::touch_kb::KeyAction::Char(ch) => !smooth_core::touch_kb::accents_for(ch).is_empty(),
+                            _ => false,
+                        };
+                        if holdable {
+                            self.key_hold = Some((act, false));
+                            self.after(Tick::KeyHold, 350);
+                        }
+                    }
                 }
                 self.feel(n, slot, place, Some((x, y)));
                 // Next to its icons the island of the tray is taken itself. What is below them is the edge of the screen and counts as the icon.
@@ -843,12 +997,20 @@ impl App {
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let monitor = self.screens[n].m.id;
+        let ink = std::mem::take(&mut self.touch.ink);
         let grab = std::mem::replace(&mut self.grab, Grab::None);
-        win::capture(None);
+        self.cancel(Tick::KeyHold);
+        let held_consumed = self.key_hold.take().is_some_and(|(_, fired)| fired);
+        if !self.touch.dispatch {
+            win::capture(None);
+        }
         match grab {
             Grab::Press { win, slot, place, label, window, button: b, shift, pin, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
+                if held_consumed {
+                    return;
+                }
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
@@ -860,6 +1022,11 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
+                    Button::Left if ink && matches!(spot.act, Act::Open(What::Shot)) => {
+                        if let Some(path) = spot.take.and_then(|id| self.st.stash.get(id)?.face()).map(str::to_owned) {
+                            self.draw_on(path)
+                        }
+                    }
                     Button::Left => {
                         let opens = matches!(spot.act, Act::Toggle(_));
                         self.act(spot.act.app().filter(|_| shift).cloned().map_or(spot.act, Act::NewWindow), at);
@@ -916,6 +1083,56 @@ impl App {
             }
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),
+            Grab::Keyboard { sy, .. } => {
+                let s = &self.screens[n];
+                let full_h = s.m.h as f32 / s.scale;
+                let full_ctx = crate::ui::Ctx { h: full_h, ..s.ctx };
+                let (kw, kh) = crate::views::keyboard::size(&self.st, full_ctx);
+                let zone = |px: f32| {
+                    let cx = px + kw / 2.0;
+                    if cx < full_ctx.w * 0.36 {
+                        KeyboardDockMode::Left
+                    } else if cx > full_ctx.w * 0.64 {
+                        KeyboardDockMode::Right
+                    } else {
+                        KeyboardDockMode::Full
+                    }
+                };
+                self.st.touch_kb.dragging = false;
+                if self.shown.held.is_some_and(|(_, i, _)| i == Island::Pill) {
+                    self.shown.held = None;
+                }
+                let down = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { y - sy } else { sy - y };
+                if !self.st.touch_kb.floating && down > 36.0 {
+                    // iPadOS swipe-down on grabber dismisses the docked keyboard cleanly.
+                    self.st.touch_kb.dock_x = None;
+                    self.st.touch_kb.auto_opened = false;
+                    self.st.touch_kb.dismissed_focus = self.st.touch_kb.last_focus;
+                    self.st.touch_kb.dismissed_at = Some(Instant::now());
+                    self.close(false);
+                } else if self.st.touch_kb.floating {
+                    let near_edge = self.st.touch_kb.pos.filter(|&(_, py)| if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { py + kh >= full_h - 56.0 } else { py <= 56.0 });
+                    if let Some((px, _)) = near_edge {
+                        self.st.touch_kb.floating = false;
+                        self.st.touch_kb.dock_mode = Some(zone(px));
+                        self.st.touch_kb.pos = None;
+                    }
+                } else if let Some(px) = self.st.touch_kb.dock_x.take() {
+                    self.st.touch_kb.dock_mode = Some(zone(px));
+                }
+                self.look_around();
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Grab::SpaceTrackpad { active, slot, from, .. } => {
+                if self.st.touch_kb.trackpad {
+                    self.st.touch_kb.trackpad = false;
+                    self.dirty |= topic::KEYBOARD;
+                }
+                if !active {
+                    let at = At { monitor, slot, from, x, y };
+                    self.act(Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), at);
+                }
+            }
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -925,6 +1142,8 @@ impl App {
     }
     /// The button was released where we could not see it.
     pub fn let_go(&mut self) {
+        self.cancel(Tick::KeyHold);
+        self.key_hold = None;
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None => {}
             Grab::Press { win, slot, place, .. } => {
@@ -958,6 +1177,19 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
+            Grab::Keyboard { .. } => {
+                self.st.touch_kb.dragging = false;
+                if self.shown.held.is_some_and(|(_, i, _)| i == Island::Pill) {
+                    self.shown.held = None;
+                }
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Grab::SpaceTrackpad { .. } => {
+                if self.st.touch_kb.trackpad {
+                    self.st.touch_kb.trackpad = false;
+                    self.dirty |= topic::KEYBOARD;
+                }
+            }
             Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
         }
     }
@@ -1467,6 +1699,7 @@ impl App {
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
+        self.st.scrub_light = None;
         let _ = self.to.audio.send(audio::Cmd::Step(steps));
         self.st.sound.volume = (self.st.sound.volume + steps as f32 / 100.0).clamp(0.0, 1.0);
         if steps > 0 {
@@ -1642,6 +1875,7 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
+                self.reveal = true;
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 45);
                 self.dirty |= topic::SEARCH;
@@ -1716,8 +1950,9 @@ impl App {
             // The letters stand in rows, other menus are read down.
             VK_UP | VK_DOWN if menu && !letters => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
-                let n = self.st.results.len().min(crate::views::start::ROWS);
+                let n = self.st.results.len();
                 if n > 0 {
+                    self.reveal = true;
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
                     self.dirty |= topic::SEARCH;
                 }
@@ -2078,6 +2313,7 @@ impl App {
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
+                self.st.scrub_light = None;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
                 self.st.sound.muted ^= true;
                 self.volume_shown();

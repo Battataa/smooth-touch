@@ -50,6 +50,9 @@ pub enum Ime {
 /// What happened, in the order it happened. The first number is the window, points are desktop pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
+    Pen(i32, i32, u32),
+    PenDown(isize, i32, i32),
+    PointerTouch(isize, smooth_platform::pointer::Touch),
     Move(isize, i32, i32),
     Leave(isize),
     Press(isize, Button, i32, i32),
@@ -236,6 +239,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             (p.x, p.y)
         };
         let [shell, explorer, call] = IDS.get();
+        // Returning here instead of passing a touch sequence to DefWindowProc
+        // suppresses promotion to mouse. Other pointer types use Windows defaults.
+        if let Some((x, y, ms)) = smooth_platform::pointer::pen(m, w.0 as u16 as u32) {
+            push(Ev::Pen(x, y, ms));
+        }
+        if let Some(t) = smooth_platform::pointer::read(m, w.0 as u16 as u32) {
+            push(Ev::PointerTouch(me, t));
+            if m != WM_POINTERCAPTURECHANGED {
+                return LRESULT(0);
+            }
+        }
         match m {
             WM_MOUSEMOVE => {
                 let_click_take_front(h);
@@ -250,6 +264,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             0x02A3 => {
                 WATCHED.set(0);
                 push(Ev::Leave(me));
+            }
+            WM_LBUTTONDOWN if smooth_platform::pointer::promoted_pen() => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::PenDown(me, sx, sy));
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
@@ -303,6 +321,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_POINTERCAPTURECHANGED if finger(w) => push(Ev::Touch(me, Touch::Lost, 0, 0)),
             WM_POINTERACTIVATE => return LRESULT(PA_NOACTIVATE as isize),
+            WM_CONTEXTMENU => return LRESULT(0),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 // Keys consumed by an input method arrive as VK_PROCESSKEY; do not fire shell shortcuts for them.
                 if w.0 as u16 != VK_PROCESSKEY.0 {
@@ -589,6 +608,8 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
             let _ = ChangeWindowMessageFilterEx(input, msg, MSGFLT_ALLOW, None);
         }
+        // Disable Windows tablet press-and-hold, flicks, and touch feedback rings on the input window.
+        let _ = SetPropW(input, w!("MicrosoftTabletPenServiceProperty"), Some(HANDLE(0x0001_0019 as _)));
         Ok((id(show), id(input)))
     }
 }

@@ -462,6 +462,19 @@ fn held(keys: &[VIRTUAL_KEY]) -> bool {
 pub(crate) fn ctrl_esc() -> bool {
     unsafe { SendInput(&[press(VK_CONTROL, false), press(VK_ESCAPE, false), press(VK_ESCAPE, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32) == 4 }
 }
+/// Never send a shortcut to a different foreground window.
+pub fn utility(target: isize, undo: bool) {
+    if target == 0 || crate::wins::foreground() != target {
+        return;
+    }
+    unsafe {
+        if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
+            return;
+        }
+        let keys: &[INPUT] = if undo { &[press(VK_CONTROL, false), press(VK_Z, false), press(VK_Z, true), press(VK_CONTROL, true)] } else { &[press(VK_ESCAPE, false), press(VK_ESCAPE, true)] };
+        SendInput(keys, size_of::<INPUT>() as i32);
+    }
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {
@@ -489,6 +502,60 @@ impl Drop for Right {
         for id in [1, 2] {
             let _ = unsafe { UnregisterHotKey(None, id) };
         }
+    }
+}
+/// Type arbitrary UTF-16 text (including French accents) into whichever window currently has focus.
+pub fn send_text(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    for u in text.encode_utf16() {
+        inputs.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE, dwExtraInfo: OURS, ..Default::default() } } });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, dwExtraInfo: OURS, ..Default::default() } },
+        });
+    }
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+/// Send a virtual key with optional Ctrl / Alt / Shift modifiers.
+pub fn send_vk(vk: u16, ctrl: bool, alt: bool, shift: bool) {
+    let mut seq = Vec::with_capacity(8);
+    if ctrl {
+        seq.push(press(VK_CONTROL, false));
+    }
+    if alt {
+        seq.push(press(VK_MENU, false));
+    }
+    if shift {
+        seq.push(press(VK_SHIFT, false));
+    }
+    seq.push(press(VIRTUAL_KEY(vk), false));
+    seq.push(press(VIRTUAL_KEY(vk), true));
+    if shift {
+        seq.push(press(VK_SHIFT, true));
+    }
+    if alt {
+        seq.push(press(VK_MENU, true));
+    }
+    if ctrl {
+        seq.push(press(VK_CONTROL, true));
+    }
+    unsafe {
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+/// Send a character, using a real VK chord when Ctrl or Alt is latched (e.g. Ctrl+C, Ctrl+V, Ctrl+A).
+pub fn send_char(ch: char, ctrl: bool, alt: bool) {
+    if (ctrl || alt) && ch.is_ascii_alphanumeric() {
+        let vk = ch.to_ascii_uppercase() as u16;
+        send_vk(vk, ctrl, alt, false);
+    } else {
+        let mut buf = [0u8; 4];
+        send_text(ch.encode_utf8(&mut buf));
     }
 }
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?

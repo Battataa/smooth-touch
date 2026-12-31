@@ -408,15 +408,11 @@ impl Rooms {
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
+    message: u32,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
-        ask(move || {
-            let mut d = data(crate::util::hwnd(hwnd));
-            d.uCallbackMessage = message;
-            unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
-        });
-        Strip { hwnd }
+        Strip { hwnd, message }
     }
     pub fn set(&self, m: &crate::util::Monitor, edge: Edge, deep: i32) {
         let rc = strip_rect(m, edge, deep);
@@ -426,13 +422,18 @@ impl Strip {
             Edge::Left => ABE_LEFT,
             Edge::Right => ABE_RIGHT,
         };
-        let hwnd = self.hwnd;
+        let (hwnd, message) = (self.hwnd, self.message);
         ask(move || {
             let mut d = data(crate::util::hwnd(hwnd));
-            d.uEdge = edge;
-            d.rc = rc;
-            // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            unsafe {
+                // Re-register cleanly so changing heights or recovering after a slate transition never stacks onto the old strip.
+                SHAppBarMessage(ABM_REMOVE, &mut d);
+                d.uCallbackMessage = message;
+                SHAppBarMessage(ABM_NEW, &mut d);
+                d.uEdge = edge;
+                d.rc = rc;
+                SHAppBarMessage(ABM_SETPOS, &mut d);
+            }
         });
     }
 }

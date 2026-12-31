@@ -142,6 +142,33 @@ choice!(
     /// The thin line around the glass.
     Border { Normal, Clear, Off }
 );
+choice!(TabletMode { Auto, On, Off });
+choice!(KeyboardDock { Right, Left });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Touch {
+    pub tablet_mode: TabletMode,
+    pub compact_bar: bool,
+    pub auto_keyboard: bool,
+    pub palm_rejection: bool,
+    pub tablet_utility_island: bool,
+    pub direct_scrub_sliders: bool,
+    pub keyboard_dock: KeyboardDock,
+}
+impl Default for Touch {
+    fn default() -> Self {
+        Self {
+            tablet_mode: TabletMode::Auto,
+            compact_bar: true,
+            auto_keyboard: true,
+            palm_rejection: true,
+            tablet_utility_island: true,
+            direct_scrub_sliders: true,
+            keyboard_dock: KeyboardDock::Right,
+        }
+    }
+}
 choice!(Theme { Dark, Light, Auto });
 choice!(
     /// Whether things move: as Windows is told to, in any case, or not at all.
@@ -264,6 +291,8 @@ pub enum Island {
     Steam,
     /// Its voice buttons, chats and servers.
     Discord,
+    #[serde(skip)]
+    Utility,
 }
 
 impl Island {
@@ -294,7 +323,7 @@ impl Island {
     }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Utility)
     }
 }
 
@@ -361,6 +390,7 @@ fn known<'a, D: Deserializer<'a>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D
 pub struct Config {
     pub general: General,
     pub look: Look,
+    pub touch: Touch,
     pub bar: Bar,
     pub switcher: Switcher,
     pub quick: QuickCfg,
@@ -1542,6 +1572,7 @@ impl Config {
         let mut c = Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
+            touch: section(&t, "touch"),
             bar: section(&t, "bar"),
             switcher: section(&t, "switcher"),
             quick: section(&t, "quick"),
