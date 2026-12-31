@@ -301,6 +301,8 @@ pub struct NordState {
     pub nord: smooth_platform::nordvpn::Nord,
     /// Optimistic in-flight connect/disconnect `(connecting, target_country, until)`.
     pub pending: Option<(bool, String, Instant)>,
+    /// Active region zoom on the Liquid Glass world map.
+    pub region: smooth_core::world_map::Region,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -485,6 +487,7 @@ pub enum Act {
     NordQuick,
     NordCountry(String),
     NordDisconnect,
+    NordRegion(smooth_core::world_map::Region),
     NordOpen,
     TodoDone(usize),
     TodoDelete(usize),

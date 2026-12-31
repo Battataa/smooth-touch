@@ -865,30 +865,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         Island::Vpn if !st.nord.nord.installed => return,
         Island::Vpn => {
-            use smooth_platform::nordvpn::{self, State as NordConn};
+            use smooth_platform::nordvpn::State as NordConn;
             let (state, _, code) = super::vpn::effective(st);
             let col = match state {
                 NordConn::Connected => c.good,
                 NordConn::Connecting => c.accent,
                 NordConn::Disconnected => c.dim,
             };
-            let fl = if state != NordConn::Disconnected { nordvpn::flag(&code) } else { String::new() };
             let tip = format!("NordVPN · {}", super::vpn::detail(st));
             f.gap(EDGE);
             chunk(f, st, "NordVPN", super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
                 f.add(18.0, |ui, r| ui.p.icon(g::SHIELD, r, 15.0, col));
                 if !f.down {
-                    if !fl.is_empty() {
-                        f.step(4.0);
-                        f.add(18.0, |ui, r| ui.p.emoji(&fl, r, 13.5, c.text));
-                    }
                     let tag = match state {
                         NordConn::Connected if !code.is_empty() => code.as_str(),
                         NordConn::Connecting if !code.is_empty() => code.as_str(),
                         NordConn::Connecting => "…",
                         _ => "VPN",
                     };
-                    f.step(4.0);
+                    f.step(5.0);
                     f.text(tag, 12.5, 600, if state == NordConn::Disconnected { c.dim } else { c.text });
                 }
             });

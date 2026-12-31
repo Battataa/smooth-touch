@@ -55,6 +55,7 @@ pub mod usage;
 pub mod wallpaper_engine;
 pub mod wheel;
 pub mod widgets;
+pub mod world_map;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

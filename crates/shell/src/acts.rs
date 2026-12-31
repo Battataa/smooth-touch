@@ -1130,6 +1130,9 @@ impl App {
                 self.later(crate::app::Tick::Nord, 700);
             }
             Act::NordCountry(country) => {
+                if let Some(c) = smooth_platform::nordvpn::find_country(&country) {
+                    self.st.nord.region = smooth_core::world_map::Region::for_coords(c.lat, c.lon);
+                }
                 self.st.nord.pending = Some((true, country.clone(), Instant::now() + Duration::from_secs(14)));
                 self.st.drafts.remove(&Field::Vpn);
                 self.dirty |= topic::NET | topic::EDIT;
@@ -1139,6 +1142,10 @@ impl App {
                     link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read()));
                 });
                 self.later(crate::app::Tick::Nord, 700);
+            }
+            Act::NordRegion(region) => {
+                self.st.nord.region = region;
+                self.dirty |= topic::NET | topic::VIEW;
             }
             Act::NordDisconnect => {
                 self.st.nord.pending = Some((false, String::new(), Instant::now() + Duration::from_secs(10)));

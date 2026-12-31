@@ -572,6 +572,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Discord)
         }
+        "nordvpn" | "nordvpn-world" => {
+            st.nord.nord = os::nordvpn::Nord {
+                installed: true,
+                state: os::nordvpn::State::Connected,
+                country: "Switzerland".into(),
+                code: "CH".into(),
+                city: "Zurich".into(),
+                server: "Switzerland #101".into(),
+                ip: "187.15.173.71".into(),
+                protocol: "NordLynx".into(),
+                lat: 47.37,
+                lon: 8.54,
+                recent: vec![
+                    os::nordvpn::Country { code: "CH".into(), name: "Switzerland".into(), lat: 47.37, lon: 8.54 },
+                    os::nordvpn::Country { code: "GB".into(), name: "United Kingdom".into(), lat: 51.51, lon: -0.13 },
+                    os::nordvpn::Country { code: "FR".into(), name: "France".into(), lat: 48.86, lon: 2.35 },
+                ],
+            };
+            st.nord.region = if name == "nordvpn-world" { smooth_core::world_map::Region::World } else { smooth_core::world_map::Region::Europe };
+            What::Widget(Island::Vpn)
+        }
         "menu-steam-status" => {
             games(st);
             What::Menu(Menu::Status)

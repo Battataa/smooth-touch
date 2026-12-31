@@ -1,4 +1,4 @@
-//! NordVPN status, country catalog, and one-click connect/disconnect on Windows.
+//! NordVPN status, country catalog (with coordinates), and one-click connect/disconnect on Windows.
 use crate::sqlite::Db;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -13,10 +13,12 @@ use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Country {
     pub code: String,
     pub name: String,
+    pub lat: f32,
+    pub lon: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,7 +29,7 @@ pub enum State {
     Connected,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nord {
     pub installed: bool,
     pub state: State,
@@ -35,7 +37,10 @@ pub struct Nord {
     pub code: String,
     pub city: String,
     pub server: String,
+    pub ip: String,
     pub protocol: String,
+    pub lat: f32,
+    pub lon: f32,
     pub recent: Vec<Country>,
 }
 
@@ -45,6 +50,8 @@ struct EndpointMeta {
     country: String,
     city: String,
     server: String,
+    lat: f32,
+    lon: f32,
 }
 
 struct Catalog {
@@ -52,32 +59,32 @@ struct Catalog {
     by_ip: HashMap<String, EndpointMeta>,
 }
 
-const FALLBACK_COUNTRIES: &[(&str, &str)] = &[
-    ("AU", "Australia"),
-    ("AT", "Austria"),
-    ("BE", "Belgium"),
-    ("BR", "Brazil"),
-    ("CA", "Canada"),
-    ("DK", "Denmark"),
-    ("FI", "Finland"),
-    ("FR", "France"),
-    ("DE", "Germany"),
-    ("IE", "Ireland"),
-    ("IT", "Italy"),
-    ("JP", "Japan"),
-    ("LU", "Luxembourg"),
-    ("MX", "Mexico"),
-    ("NL", "Netherlands"),
-    ("NO", "Norway"),
-    ("PL", "Poland"),
-    ("PT", "Portugal"),
-    ("SG", "Singapore"),
-    ("KR", "South Korea"),
-    ("ES", "Spain"),
-    ("SE", "Sweden"),
-    ("CH", "Switzerland"),
-    ("GB", "United Kingdom"),
-    ("US", "United States"),
+const FALLBACK_COUNTRIES: &[(&str, &str, f32, f32)] = &[
+    ("AU", "Australia", -33.87, 151.21),
+    ("AT", "Austria", 48.21, 16.37),
+    ("BE", "Belgium", 50.85, 4.35),
+    ("BR", "Brazil", -23.55, -46.63),
+    ("CA", "Canada", 43.65, -79.38),
+    ("DK", "Denmark", 55.68, 12.57),
+    ("FI", "Finland", 60.17, 24.94),
+    ("FR", "France", 48.86, 2.35),
+    ("DE", "Germany", 50.11, 8.68),
+    ("IE", "Ireland", 53.35, -6.26),
+    ("IT", "Italy", 45.46, 9.19),
+    ("JP", "Japan", 35.68, 139.69),
+    ("LU", "Luxembourg", 49.61, 6.13),
+    ("MX", "Mexico", 19.43, -99.13),
+    ("NL", "Netherlands", 52.37, 4.90),
+    ("NO", "Norway", 59.91, 10.75),
+    ("PL", "Poland", 52.23, 21.01),
+    ("PT", "Portugal", 38.72, -9.14),
+    ("SG", "Singapore", 1.35, 103.82),
+    ("KR", "South Korea", 37.57, 126.98),
+    ("ES", "Spain", 40.42, -3.70),
+    ("SE", "Sweden", 59.33, 18.07),
+    ("CH", "Switzerland", 47.37, 8.54),
+    ("GB", "United Kingdom", 51.51, -0.13),
+    ("US", "United States", 40.71, -74.01),
 ];
 
 pub const POPULAR_CODES: &[&str] = &["FR", "CH", "US", "GB", "JP", "DE", "NL", "CA"];
@@ -120,8 +127,8 @@ fn local_app_data() -> PathBuf {
 
 fn parse_servers_v2(raw: &str) -> Option<Catalog> {
     let v: Value = serde_json::from_str(raw).ok()?;
-    let mut loc_map: HashMap<i64, (String, String, String)> = HashMap::new();
-    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    let mut loc_map: HashMap<i64, (String, String, String, f32, f32)> = HashMap::new();
+    let mut by_name: BTreeMap<String, (String, f32, f32)> = BTreeMap::new();
     if let Some(locs) = v.get("Locations").and_then(Value::as_array) {
         for loc in locs {
             let Some(id) = loc.get("Id").and_then(Value::as_i64) else { continue };
@@ -129,8 +136,10 @@ fn parse_servers_v2(raw: &str) -> Option<Catalog> {
             let Some(name) = c.get("Name").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
             let code = c.get("Code").and_then(Value::as_str).unwrap_or("").to_ascii_uppercase();
             let city = c.get("city").and_then(|x| x.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
-            by_name.entry(name.to_string()).or_insert_with(|| code.clone());
-            loc_map.insert(id, (code, name.to_string(), city));
+            let lat = loc.get("latitude").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let lon = loc.get("longitude").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            by_name.entry(name.to_string()).or_insert_with(|| (code.clone(), lat, lon));
+            loc_map.insert(id, (code, name.to_string(), city, lat, lon));
         }
     }
     let mut by_ip = HashMap::new();
@@ -139,15 +148,15 @@ fn parse_servers_v2(raw: &str) -> Option<Catalog> {
             let Some(ip) = s.get("Station").and_then(Value::as_str).filter(|x| !x.is_empty()) else { continue };
             let server = s.get("Name").and_then(Value::as_str).unwrap_or("").to_string();
             let loc = s.get("location_ids").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_i64).and_then(|id| loc_map.get(&id));
-            if let Some((code, country, city)) = loc {
-                by_ip.insert(ip.to_string(), EndpointMeta { code: code.clone(), country: country.clone(), city: city.clone(), server });
+            if let Some((code, country, city, lat, lon)) = loc {
+                by_ip.insert(ip.to_string(), EndpointMeta { code: code.clone(), country: country.clone(), city: city.clone(), server, lat: *lat, lon: *lon });
             }
         }
     }
     if by_name.is_empty() {
         return None;
     }
-    let countries = by_name.into_iter().map(|(name, code)| Country { code, name }).collect();
+    let countries = by_name.into_iter().map(|(name, (code, lat, lon))| Country { code, name, lat, lon }).collect();
     Some(Catalog { countries, by_ip })
 }
 
@@ -160,7 +169,7 @@ fn catalog() -> &'static Catalog {
                 return cat;
             }
         }
-        Catalog { countries: FALLBACK_COUNTRIES.iter().map(|(c, n)| Country { code: (*c).into(), name: (*n).into() }).collect(), by_ip: HashMap::new() }
+        Catalog { countries: FALLBACK_COUNTRIES.iter().map(|&(c, n, lat, lon)| Country { code: c.into(), name: n.into(), lat, lon }).collect(), by_ip: HashMap::new() }
     })
 }
 
@@ -168,8 +177,12 @@ pub fn countries() -> &'static [Country] {
     &catalog().countries
 }
 
+pub fn find_country(name: &str) -> Option<&'static Country> {
+    countries().iter().find(|c| c.name.eq_ignore_ascii_case(name))
+}
+
 pub fn country_code(name: &str) -> String {
-    countries().iter().find(|c| c.name.eq_ignore_ascii_case(name)).map_or_else(String::new, |c| c.code.clone())
+    find_country(name).map_or_else(String::new, |c| c.code.clone())
 }
 
 /// Checks whether a NordVPN tunnel adapter (`NordLynx` or `OpenVPN`) is currently connected.
@@ -269,12 +282,15 @@ fn read_heartbeat() -> (Option<(String, String, String)>, Vec<Country>) {
         .unwrap_or_default()
         .into_iter()
         .filter(|cols| cols.len() >= 2 && !cols[1].is_empty())
-        .map(|cols| Country { code: cols[0].to_ascii_uppercase(), name: cols[1].clone() })
+        .map(|cols| {
+            let (lat, lon) = find_country(&cols[1]).map_or((0.0, 0.0), |c| (c.lat, c.lon));
+            Country { code: cols[0].to_ascii_uppercase(), name: cols[1].clone(), lat, lon }
+        })
         .collect();
     (last_connected, recent)
 }
 
-/// Reads the live NordVPN connection state and recent countries without blocking the UI.
+/// Reads the live NordVPN connection state, endpoint IP, coordinates, and recent countries.
 pub fn read() -> Nord {
     let installed = installed();
     if !installed {
@@ -292,6 +308,9 @@ pub fn read() -> Nord {
             out.country = meta.country.clone();
             out.city = meta.city.clone();
             out.server = meta.server.clone();
+            out.ip = ip.to_string();
+            out.lat = meta.lat;
+            out.lon = meta.lon;
             true
         } else {
             false
@@ -304,6 +323,9 @@ pub fn read() -> Nord {
         let filled = log.as_ref().is_some_and(|(_, ip, _)| fill_from_ip(&mut out, ip));
         if !filled {
             if let Some((code, country, city)) = hb_last {
+                if let Some(c) = find_country(&country) {
+                    (out.lat, out.lon) = (c.lat, c.lon);
+                }
                 out.code = code;
                 out.country = country;
                 out.city = city;
@@ -365,10 +387,9 @@ mod tests {
 
     #[test]
     fn parses_servers_v2_locations_and_ips() {
-        let sample =
-            r#"{"Servers":[{"Name":"Switzerland #101","Station":"187.15.173.71","location_ids":[12]}],"Locations":[{"Id":12,"Country":{"Name":"Switzerland","Code":"CH","city":{"name":"Zurich"}}}]}"#;
+        let sample = r#"{"Servers":[{"Name":"Switzerland #101","Station":"187.15.173.71","location_ids":[12]}],"Locations":[{"Id":12,"latitude":47.37,"longitude":8.54,"Country":{"Name":"Switzerland","Code":"CH","city":{"name":"Zurich"}}}]}"#;
         let cat = parse_servers_v2(sample).unwrap();
-        assert_eq!(cat.countries, vec![Country { code: "CH".into(), name: "Switzerland".into() }]);
+        assert_eq!(cat.countries, vec![Country { code: "CH".into(), name: "Switzerland".into(), lat: 47.37, lon: 8.54 }]);
         let m = cat.by_ip.get("187.15.173.71").unwrap();
         assert_eq!((m.code.as_str(), m.country.as_str(), m.city.as_str(), m.server.as_str()), ("CH", "Switzerland", "Zurich", "Switzerland #101"));
     }
