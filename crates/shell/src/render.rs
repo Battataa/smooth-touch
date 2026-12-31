@@ -577,6 +577,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let af = name == "nordvpn-africa";
             st.nord.nord = os::nordvpn::Nord {
                 installed: true,
+                provider: os::nordvpn::Provider::NordVpn,
+                provider_label: "NordVPN".into(),
+                providers: vec![os::nordvpn::Provider::NordVpn],
+                can_toggle: true,
+                can_pick_country: true,
                 state: os::nordvpn::State::Connected,
                 country: if us {
                     "United States"
@@ -632,6 +637,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     os::nordvpn::Country { code: "MA".into(), name: "Morocco".into(), lat: 33.57, lon: -7.59 },
                     os::nordvpn::Country { code: "CH".into(), name: "Switzerland".into(), lat: 47.37, lon: 8.54 },
                 ],
+                ..Default::default()
             };
             let reg = if name == "nordvpn-world" {
                 smooth_core::world_map::Region::World

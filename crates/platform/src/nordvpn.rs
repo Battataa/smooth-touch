@@ -1,4 +1,7 @@
-//! NordVPN status, country catalog (with coordinates), and one-click connect/disconnect on Windows.
+//! Multi-VPN status, country catalog (with coordinates), and one-click control on Windows.
+//! Supports NordVPN, Mullvad, Tailscale (exit nodes), Windscribe, Proton VPN, WireGuard,
+//! plus universal detection for any active Windows VPN tunnel (Surfshark, ExpressVPN,
+//! Cloudflare WARP, OpenVPN, Wintun, IKEv2…).
 use crate::sqlite::Db;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -12,6 +15,43 @@ use std::time::{Duration, SystemTime};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Provider {
+    #[default]
+    None,
+    NordVpn,
+    Mullvad,
+    ProtonVpn,
+    Tailscale,
+    Windscribe,
+    WireGuard,
+    /// Any other active Windows VPN adapter (Surfshark, ExpressVPN, CyberGhost, WARP, OpenVPN…).
+    Generic,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::None => "VPN",
+            Provider::NordVpn => "NordVPN",
+            Provider::Mullvad => "Mullvad",
+            Provider::ProtonVpn => "Proton VPN",
+            Provider::Tailscale => "Tailscale",
+            Provider::Windscribe => "Windscribe",
+            Provider::WireGuard => "WireGuard",
+            Provider::Generic => "VPN",
+        }
+    }
+
+    pub fn can_toggle(self) -> bool {
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
+    }
+
+    pub fn can_pick_country(self) -> bool {
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Country {
@@ -32,6 +72,11 @@ pub enum State {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nord {
     pub installed: bool,
+    pub provider: Provider,
+    pub provider_label: String,
+    pub providers: Vec<Provider>,
+    pub can_toggle: bool,
+    pub can_pick_country: bool,
     pub state: State,
     pub country: String,
     pub code: String,
@@ -42,6 +87,18 @@ pub struct Nord {
     pub lat: f32,
     pub lon: f32,
     pub recent: Vec<Country>,
+    /// Provider-specific server countries (e.g. Tailscale exit nodes); empty falls back to `countries()`.
+    pub countries: Vec<Country>,
+}
+
+impl Nord {
+    pub fn provider_name(&self) -> &str {
+        if !self.provider_label.is_empty() {
+            &self.provider_label
+        } else {
+            self.provider.label()
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -59,32 +116,73 @@ struct Catalog {
     by_ip: HashMap<String, EndpointMeta>,
 }
 
-const FALLBACK_COUNTRIES: &[(&str, &str, f32, f32)] = &[
+const GLOBAL_COUNTRIES: &[(&str, &str, f32, f32)] = &[
+    ("DZ", "Algeria", 36.75, 3.06),
+    ("AR", "Argentina", -34.60, -58.38),
     ("AU", "Australia", -33.87, 151.21),
     ("AT", "Austria", 48.21, 16.37),
     ("BE", "Belgium", 50.85, 4.35),
     ("BR", "Brazil", -23.55, -46.63),
+    ("BG", "Bulgaria", 42.70, 23.32),
     ("CA", "Canada", 43.65, -79.38),
+    ("CL", "Chile", -33.45, -70.67),
+    ("CO", "Colombia", 4.71, -74.07),
+    ("HR", "Croatia", 45.81, 15.98),
+    ("CY", "Cyprus", 35.19, 33.38),
+    ("CZ", "Czech Republic", 50.08, 14.44),
     ("DK", "Denmark", 55.68, 12.57),
+    ("EG", "Egypt", 30.04, 31.24),
+    ("EE", "Estonia", 59.44, 24.75),
     ("FI", "Finland", 60.17, 24.94),
     ("FR", "France", 48.86, 2.35),
     ("DE", "Germany", 50.11, 8.68),
+    ("GH", "Ghana", 5.60, -0.19),
+    ("GR", "Greece", 37.98, 23.73),
+    ("HK", "Hong Kong", 22.32, 114.17),
+    ("HU", "Hungary", 47.50, 19.04),
+    ("IS", "Iceland", 64.15, -21.94),
+    ("IN", "India", 19.08, 72.88),
+    ("ID", "Indonesia", -6.21, 106.85),
     ("IE", "Ireland", 53.35, -6.26),
+    ("IL", "Israel", 32.09, 34.78),
     ("IT", "Italy", 45.46, 9.19),
     ("JP", "Japan", 35.68, 139.69),
+    ("KE", "Kenya", -1.29, 36.82),
+    ("LV", "Latvia", 56.95, 24.11),
+    ("LT", "Lithuania", 54.69, 25.28),
     ("LU", "Luxembourg", 49.61, 6.13),
+    ("MY", "Malaysia", 3.139, 101.69),
     ("MX", "Mexico", 19.43, -99.13),
+    ("MA", "Morocco", 33.97, -6.85),
     ("NL", "Netherlands", 52.37, 4.90),
+    ("NZ", "New Zealand", -36.85, 174.76),
+    ("NG", "Nigeria", 6.52, 3.38),
     ("NO", "Norway", 59.91, 10.75),
+    ("PK", "Pakistan", 24.86, 67.00),
+    ("PE", "Peru", -12.05, -77.04),
+    ("PH", "Philippines", 14.60, 120.98),
     ("PL", "Poland", 52.23, 21.01),
     ("PT", "Portugal", 38.72, -9.14),
+    ("RO", "Romania", 44.43, 26.10),
+    ("SN", "Senegal", 14.72, -17.47),
+    ("RS", "Serbia", 44.79, 20.45),
     ("SG", "Singapore", 1.35, 103.82),
+    ("SK", "Slovakia", 48.15, 17.11),
+    ("SI", "Slovenia", 46.06, 14.51),
+    ("ZA", "South Africa", -26.20, 28.05),
     ("KR", "South Korea", 37.57, 126.98),
     ("ES", "Spain", 40.42, -3.70),
     ("SE", "Sweden", 59.33, 18.07),
     ("CH", "Switzerland", 47.37, 8.54),
+    ("TW", "Taiwan", 25.03, 121.57),
+    ("TH", "Thailand", 13.76, 100.50),
+    ("TN", "Tunisia", 36.81, 10.18),
+    ("TR", "Turkey", 41.01, 28.98),
+    ("UA", "Ukraine", 50.45, 30.52),
+    ("AE", "United Arab Emirates", 25.20, 55.27),
     ("GB", "United Kingdom", 51.51, -0.13),
     ("US", "United States", 40.71, -74.01),
+    ("VN", "Vietnam", 21.03, 105.85),
 ];
 
 pub const POPULAR_CODES: &[&str] = &["FR", "CH", "US", "GB", "JP", "DE", "NL", "CA"];
@@ -103,18 +201,8 @@ pub fn flag(code: &str) -> String {
     }
 }
 
-pub fn exe_path() -> Option<PathBuf> {
-    for dir in [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)")].into_iter().flatten() {
-        let p = PathBuf::from(dir).join("NordVPN").join("NordVPN.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-pub fn installed() -> bool {
-    exe_path().is_some()
+fn program_files() -> Vec<PathBuf> {
+    [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)")].into_iter().flatten().map(PathBuf::from).collect()
 }
 
 fn program_data() -> PathBuf {
@@ -123,6 +211,92 @@ fn program_data() -> PathBuf {
 
 fn local_app_data() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+fn find_in_path(exe: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let p = dir.join(exe);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_exe(rel_candidates: &[&str], path_name: Option<&str>) -> Option<PathBuf> {
+    for base in program_files() {
+        for rel in rel_candidates {
+            let p = base.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    path_name.and_then(find_in_path)
+}
+
+pub fn nord_exe() -> Option<PathBuf> {
+    find_exe(&[r"NordVPN\NordVPN.exe"], None)
+}
+
+fn mullvad_cli() -> Option<PathBuf> {
+    find_exe(&[r"Mullvad VPN\resources\mullvad.exe", r"Mullvad VPN\mullvad.exe"], Some("mullvad.exe"))
+}
+
+fn mullvad_gui() -> Option<PathBuf> {
+    find_exe(&[r"Mullvad VPN\Mullvad VPN.exe"], None)
+}
+
+fn proton_gui() -> Option<PathBuf> {
+    find_exe(&[r"Proton\VPN\ProtonVPN.Launcher.exe", r"Proton Technologies\ProtonVPN\ProtonVPN.exe"], None)
+}
+
+fn tailscale_cli() -> Option<PathBuf> {
+    find_exe(&[r"Tailscale\tailscale.exe"], Some("tailscale.exe"))
+}
+
+fn tailscale_gui() -> Option<PathBuf> {
+    find_exe(&[r"Tailscale\tailscale-ipn.exe"], None)
+}
+
+fn windscribe_cli() -> Option<PathBuf> {
+    find_exe(&[r"Windscribe\windscribe-cli.exe"], Some("windscribe-cli.exe"))
+}
+
+fn windscribe_gui() -> Option<PathBuf> {
+    find_exe(&[r"Windscribe\Windscribe.exe"], None)
+}
+
+fn wireguard_gui() -> Option<PathBuf> {
+    find_exe(&[r"WireGuard\wireguard.exe"], None)
+}
+
+pub fn installed_providers() -> Vec<Provider> {
+    let mut out = Vec::new();
+    if nord_exe().is_some() {
+        out.push(Provider::NordVpn);
+    }
+    if mullvad_cli().is_some() || mullvad_gui().is_some() {
+        out.push(Provider::Mullvad);
+    }
+    if windscribe_cli().is_some() || windscribe_gui().is_some() {
+        out.push(Provider::Windscribe);
+    }
+    if tailscale_cli().is_some() {
+        out.push(Provider::Tailscale);
+    }
+    if proton_gui().is_some() {
+        out.push(Provider::ProtonVpn);
+    }
+    if wireguard_gui().is_some() {
+        out.push(Provider::WireGuard);
+    }
+    out
+}
+
+pub fn installed() -> bool {
+    !installed_providers().is_empty() || !scan_adapters().is_empty()
 }
 
 fn parse_servers_v2(raw: &str) -> Option<Catalog> {
@@ -169,7 +343,7 @@ fn catalog() -> &'static Catalog {
                 return cat;
             }
         }
-        Catalog { countries: FALLBACK_COUNTRIES.iter().map(|&(c, n, lat, lon)| Country { code: c.into(), name: n.into(), lat, lon }).collect(), by_ip: HashMap::new() }
+        Catalog { countries: GLOBAL_COUNTRIES.iter().map(|&(c, n, lat, lon)| Country { code: c.into(), name: n.into(), lat, lon }).collect(), by_ip: HashMap::new() }
     })
 }
 
@@ -177,45 +351,145 @@ pub fn countries() -> &'static [Country] {
     &catalog().countries
 }
 
+pub fn countries_for(nord: &Nord) -> &[Country] {
+    if !nord.countries.is_empty() {
+        &nord.countries
+    } else {
+        countries()
+    }
+}
+
 pub fn find_country(name: &str) -> Option<&'static Country> {
-    countries().iter().find(|c| c.name.eq_ignore_ascii_case(name))
+    let q = name.trim();
+    if q.is_empty() {
+        return None;
+    }
+    countries().iter().find(|c| c.name.eq_ignore_ascii_case(q) || c.code.eq_ignore_ascii_case(q)).or_else(|| {
+        // Common aliases (UK -> GB, USA -> US, Czechia -> CZ).
+        let alias = match q.to_ascii_lowercase().as_str() {
+            "uk" | "britain" => "GB",
+            "usa" | "america" => "US",
+            "czechia" => "CZ",
+            "uae" => "AE",
+            _ => return None,
+        };
+        countries().iter().find(|c| c.code.eq_ignore_ascii_case(alias))
+    })
 }
 
 pub fn country_code(name: &str) -> String {
     find_country(name).map_or_else(String::new, |c| c.code.clone())
 }
 
-/// Checks whether a NordVPN tunnel adapter (`NordLynx` or `OpenVPN`) is currently connected.
-fn adapter_up() -> Option<&'static str> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveTunnel {
+    provider: Provider,
+    brand: &'static str,
+    protocol: &'static str,
+    alias: String,
+}
+
+fn classify_adapter(alias: &str, desc: &str) -> Option<ActiveTunnel> {
+    let a = alias.to_ascii_lowercase();
+    let d = desc.to_ascii_lowercase();
+    let combined = format!("{a} {d}");
+    // Skip virtual machine, container, and Windows transition adapters.
+    for skip in ["vethernet", "hyper-v", "wsl", "docker", "virtualbox", "vmware", "teredo", "isatap", "iphttps", "loopback", "bluetooth", "wi-fi", "ethernet"] {
+        if a.contains(skip) && !combined.contains("vpn") && !combined.contains("wireguard") && !combined.contains("nordlynx") && !combined.contains("mullvad") && !combined.contains("tailscale") {
+            return None;
+        }
+    }
+    let mk = |provider, brand, protocol| Some(ActiveTunnel { provider, brand, protocol, alias: alias.to_string() });
+    if combined.contains("nordlynx") {
+        return mk(Provider::NordVpn, "NordVPN", "NordLynx");
+    }
+    if combined.contains("nordvpn") {
+        return mk(Provider::NordVpn, "NordVPN", "OpenVPN");
+    }
+    if combined.contains("mullvad") {
+        return mk(Provider::Mullvad, "Mullvad", if combined.contains("openvpn") { "OpenVPN" } else { "WireGuard" });
+    }
+    if combined.contains("protonvpn") || combined.contains("proton") && (combined.contains("vpn") || combined.contains("wintun") || combined.contains("wireguard")) {
+        return mk(Provider::ProtonVpn, "Proton VPN", if combined.contains("openvpn") || combined.contains("tap") { "OpenVPN" } else { "WireGuard" });
+    }
+    if combined.contains("tailscale") {
+        return mk(Provider::Tailscale, "Tailscale", "WireGuard");
+    }
+    if combined.contains("windscribe") {
+        return mk(Provider::Windscribe, "Windscribe", if combined.contains("ikev2") { "IKEv2" } else { "WireGuard" });
+    }
+    if combined.contains("surfshark") {
+        return mk(Provider::Generic, "Surfshark", if combined.contains("wireguard") || combined.contains("wintun") { "WireGuard" } else { "OpenVPN" });
+    }
+    if combined.contains("expressvpn") {
+        return mk(Provider::Generic, "ExpressVPN", if combined.contains("lightway") { "Lightway" } else { "OpenVPN" });
+    }
+    if combined.contains("cyberghost") {
+        return mk(Provider::Generic, "CyberGhost", "WireGuard");
+    }
+    if combined.contains("private internet") || combined.contains("wgpia") {
+        return mk(Provider::Generic, "PIA", "WireGuard");
+    }
+    if combined.contains("cloudflarewarp") || (combined.contains("cloudflare") && combined.contains("warp")) {
+        return mk(Provider::Generic, "Cloudflare WARP", "WireGuard");
+    }
+    if combined.contains("wireguard") {
+        return mk(Provider::WireGuard, "WireGuard", "WireGuard");
+    }
+    if combined.contains("openvpn")
+        || combined.contains("tap-windows")
+        || combined.contains("wintun")
+        || combined.contains("anyconnect")
+        || combined.contains("globalprotect")
+        || combined.contains("fortinet")
+    {
+        return mk(Provider::Generic, "VPN", if combined.contains("wintun") { "WireGuard" } else { "OpenVPN" });
+    }
+    None
+}
+
+fn scan_adapters() -> Vec<ActiveTunnel> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    let mut out = Vec::new();
     unsafe {
         if GetIfTable2(&mut table).is_err() || table.is_null() {
-            return None;
+            return out;
         }
         let count = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
-        let mut found = None;
         for row in rows {
             if row.OperStatus != IfOperStatusUp {
                 continue;
             }
             let alias = crate::util::text(&row.Alias);
             let desc = crate::util::text(&row.Description);
-            let a = alias.to_ascii_lowercase();
-            let d = desc.to_ascii_lowercase();
-            if a.contains("nordlynx") || d.contains("nordlynx") {
-                found = Some("NordLynx");
-                break;
-            }
-            if a.contains("nordvpn") || d.contains("nordvpn") {
-                found = Some("OpenVPN");
-                break;
+            if let Some(t) = classify_adapter(&alias, &desc) {
+                out.push(t);
             }
         }
         FreeMibTable(table as _);
-        found
+    }
+    out
+}
+
+fn run_cli_output(exe: &Path, args: &[&str]) -> Option<String> {
+    let dir = exe.parent().unwrap_or_else(|| Path::new(r"C:\"));
+    let out = Command::new(exe).args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
+    if out.status.success() || !out.stdout.is_empty() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
     }
 }
+
+fn spawn_detached(exe: &Path, args: &[&str]) -> bool {
+    let dir = exe.parent().unwrap_or_else(|| Path::new(r"C:\"));
+    Command::new(exe).args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW.0).spawn().is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// NordVPN backend
+// ---------------------------------------------------------------------------
 
 fn parse_telio_tail(text: &str) -> Option<(String, String)> {
     const MARK: &str = "Telio event raised: ";
@@ -236,7 +510,7 @@ fn parse_telio_tail(text: &str) -> Option<(String, String)> {
     None
 }
 
-fn read_newest_connection_log() -> Option<(String, String, bool)> {
+fn read_newest_nord_log() -> Option<(String, String, bool)> {
     let dir = program_data().join("NordVPN").join("logs");
     let mut best: Option<(SystemTime, PathBuf)> = None;
     for entry in std::fs::read_dir(&dir).ok()?.flatten() {
@@ -256,20 +530,23 @@ fn read_newest_connection_log() -> Option<(String, String, bool)> {
     }
     let (mtime, path) = best?;
     let recent = SystemTime::now().duration_since(mtime).is_ok_and(|d| d < Duration::from_secs(45));
-    let mut f = File::open(&path).ok()?;
-    let len = f.metadata().ok()?.len();
-    const TAIL: u64 = 48 * 1024;
-    if len > TAIL {
-        let _ = f.seek(SeekFrom::End(-(TAIL as i64)));
-    }
-    let mut buf = Vec::new();
-    let _ = f.read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
+    let text = read_tail(&path, 48 * 1024)?;
     let (state, ip) = parse_telio_tail(&text)?;
     Some((state, ip, recent))
 }
 
-fn read_heartbeat() -> (Option<(String, String, String)>, Vec<Country>) {
+fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > max_bytes {
+        let _ = f.seek(SeekFrom::End(-(max_bytes as i64)));
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_nord_heartbeat() -> (Option<(String, String, String)>, Vec<Country>) {
     let path = program_data().join("NordVPN").join("connections").join("vpn_state_heartbeat.db");
     let Some(db) = Db::open(&path) else { return (None, vec![]) };
     let last_connected = db
@@ -290,17 +567,11 @@ fn read_heartbeat() -> (Option<(String, String, String)>, Vec<Country>) {
     (last_connected, recent)
 }
 
-/// Reads the live NordVPN connection state, endpoint IP, coordinates, and recent countries.
-pub fn read() -> Nord {
-    let installed = installed();
-    if !installed {
-        return Nord::default();
-    }
-    let proto = adapter_up();
-    let log = read_newest_connection_log();
-    let (hb_last, recent) = read_heartbeat();
-
-    let mut out = Nord { installed: true, recent, ..Default::default() };
+fn read_nord(adapters: &[ActiveTunnel], out: &mut Nord) {
+    let proto = adapters.iter().find(|t| t.provider == Provider::NordVpn).map(|t| t.protocol);
+    let log = read_newest_nord_log();
+    let (hb_last, recent) = read_nord_heartbeat();
+    out.recent = recent;
 
     let fill_from_ip = |out: &mut Nord, ip: &str| {
         if let Some(meta) = catalog().by_ip.get(ip) {
@@ -320,7 +591,7 @@ pub fn read() -> Nord {
     if let Some(p) = proto {
         out.state = State::Connected;
         out.protocol = p.into();
-        let filled = log.as_ref().is_some_and(|(_, ip, _)| fill_from_ip(&mut out, ip));
+        let filled = log.as_ref().is_some_and(|(_, ip, _)| fill_from_ip(out, ip));
         if !filled {
             if let Some((code, country, city)) = hb_last {
                 if let Some(c) = find_country(&country) {
@@ -334,35 +605,390 @@ pub fn read() -> Nord {
     } else if let Some((state, ip, recent_log)) = log {
         if state == "connecting" && recent_log {
             out.state = State::Connecting;
-            let _ = fill_from_ip(&mut out, &ip);
+            let _ = fill_from_ip(out, &ip);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mullvad backend
+// ---------------------------------------------------------------------------
+
+fn parse_mullvad_status(text: &str) -> (State, String, String, String, String) {
+    let trimmed = text.trim();
+    let low = trimmed.to_ascii_lowercase();
+    let state = if low.starts_with("connected") {
+        State::Connected
+    } else if low.starts_with("connecting") || low.starts_with("reconnecting") {
+        State::Connecting
+    } else {
+        State::Disconnected
+    };
+    let mut server = String::new();
+    let mut city = String::new();
+    let mut country = String::new();
+    let mut ip = String::new();
+
+    for line in trimmed.lines() {
+        let l = line.trim();
+        let ll = l.to_ascii_lowercase();
+        if let Some(rest) = l.strip_prefix("Relay:").or_else(|| l.strip_prefix("Connected to ")) {
+            server = rest.split_whitespace().next().unwrap_or("").trim().to_string();
+        }
+        if let Some(idx) = ll.find(" in ") {
+            let loc = l[idx + 4..].trim().trim_end_matches('.');
+            if let Some((ci, co)) = loc.split_once(',') {
+                city = ci.trim().to_string();
+                country = co.trim().to_string();
+            } else if country.is_empty() {
+                country = loc.to_string();
+            }
+        }
+        if let Some(rest) = l.strip_prefix("Visible location:") {
+            let loc = rest.split(". IPv4:").next().unwrap_or(rest).trim();
+            if let Some((co, ci)) = loc.split_once(',') {
+                country = co.trim().to_string();
+                city = ci.trim().to_string();
+            }
+            if let Some(v4) = rest.split("IPv4:").nth(1) {
+                ip = v4.split_whitespace().next().unwrap_or("").trim_end_matches('.').to_string();
+            }
+        }
+    }
+    (state, country, city, server, ip)
+}
+
+fn read_mullvad(adapters: &[ActiveTunnel], out: &mut Nord) {
+    if let Some(cli) = mullvad_cli() {
+        if let Some(text) = run_cli_output(&cli, &["status", "-v"]) {
+            let (state, country, city, server, ip) = parse_mullvad_status(&text);
+            out.state = state;
+            out.country = country.clone();
+            out.city = city;
+            out.server = server;
+            out.ip = ip;
+            out.protocol = "WireGuard".into();
+            if let Some(c) = find_country(&country) {
+                out.code = c.code.clone();
+                out.country = c.name.clone();
+                (out.lat, out.lon) = (c.lat, c.lon);
+            }
+            return;
+        }
+    }
+    if let Some(t) = adapters.iter().find(|t| t.provider == Provider::Mullvad) {
+        out.state = State::Connected;
+        out.protocol = t.protocol.into();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tailscale (Exit Nodes) backend
+// ---------------------------------------------------------------------------
+
+fn parse_tailscale_status(raw: &str) -> (State, String, String, String, String, Vec<Country>) {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return (State::Disconnected, String::new(), String::new(), String::new(), String::new(), vec![]);
+    };
+    let active_id = v.get("ExitNodeStatus").and_then(|e| e.get("ID")).and_then(Value::as_str).unwrap_or("");
+    let active_online = v.get("ExitNodeStatus").and_then(|e| e.get("Online")).and_then(Value::as_bool).unwrap_or(false);
+    let active_ip =
+        v.get("ExitNodeStatus").and_then(|e| e.get("TailscaleIPs")).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("").split('/').next().unwrap_or("").to_string();
+
+    let mut country_map: BTreeMap<String, Country> = BTreeMap::new();
+    let mut active_country = String::new();
+    let mut active_code = String::new();
+    let mut active_city = String::new();
+
+    if let Some(peers) = v.get("Peer").and_then(Value::as_object) {
+        for peer in peers.values() {
+            let is_exit_opt = peer.get("ExitNodeOption").and_then(Value::as_bool).unwrap_or(false);
+            let is_active = !active_id.is_empty() && peer.get("ID").and_then(Value::as_str) == Some(active_id);
+            if !is_exit_opt && !is_active {
+                continue;
+            }
+            let loc = peer.get("Location");
+            let cname = loc.and_then(|l| l.get("Country")).and_then(Value::as_str).unwrap_or("");
+            let ccode = loc.and_then(|l| l.get("CountryCode")).and_then(Value::as_str).unwrap_or("").to_ascii_uppercase();
+            let city = loc.and_then(|l| l.get("City")).and_then(Value::as_str).unwrap_or("");
+            let host = peer.get("HostName").and_then(Value::as_str).unwrap_or("");
+
+            if !cname.is_empty() {
+                let (lat, lon) = find_country(cname).or_else(|| find_country(&ccode)).map_or((0.0, 0.0), |c| (c.lat, c.lon));
+                country_map.entry(cname.to_string()).or_insert_with(|| Country { code: ccode.clone(), name: cname.to_string(), lat, lon });
+            }
+            if is_active {
+                active_country = if !cname.is_empty() { cname.to_string() } else { host.to_string() };
+                active_code = ccode;
+                active_city = city.to_string();
+            }
+        }
+    }
+
+    let state = if !active_id.is_empty() {
+        if active_online {
+            State::Connected
+        } else {
+            State::Connecting
+        }
+    } else {
+        State::Disconnected
+    };
+    (state, active_country, active_code, active_city, active_ip, country_map.into_values().collect())
+}
+
+fn find_tailscale_exit_target(country: &str) -> Option<String> {
+    let cli = tailscale_cli()?;
+    let raw = run_cli_output(&cli, &["status", "--json"])?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let peers = v.get("Peer")?.as_object()?;
+    for peer in peers.values() {
+        if !peer.get("ExitNodeOption").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let loc = peer.get("Location");
+        let cname = loc.and_then(|l| l.get("Country")).and_then(Value::as_str).unwrap_or("");
+        let ccode = loc.and_then(|l| l.get("CountryCode")).and_then(Value::as_str).unwrap_or("");
+        let host = peer.get("HostName").and_then(Value::as_str).unwrap_or("");
+        if country.is_empty() || cname.eq_ignore_ascii_case(country) || ccode.eq_ignore_ascii_case(country) || host.eq_ignore_ascii_case(country) {
+            if let Some(ip) = peer.get("TailscaleIPs").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str) {
+                return Some(ip.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_tailscale(out: &mut Nord) {
+    let Some(cli) = tailscale_cli() else { return };
+    let Some(raw) = run_cli_output(&cli, &["status", "--json"]) else { return };
+    let (state, country, code, city, ip, exit_countries) = parse_tailscale_status(&raw);
+    out.state = state;
+    out.country = country.clone();
+    out.code = code.clone();
+    out.city = city;
+    out.ip = ip;
+    out.protocol = "WireGuard".into();
+    if let Some(c) = find_country(&country).or_else(|| find_country(&code)) {
+        if out.code.is_empty() {
+            out.code = c.code.clone();
+        }
+        (out.lat, out.lon) = (c.lat, c.lon);
+    }
+    out.countries = exit_countries;
+    out.can_pick_country = !out.countries.is_empty();
+}
+
+// ---------------------------------------------------------------------------
+// Windscribe backend
+// ---------------------------------------------------------------------------
+
+fn parse_windscribe_status(text: &str) -> (State, String, String) {
+    for line in text.lines() {
+        let l = line.trim();
+        let low = l.to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("connect state:") {
+            let val = l[l.len() - rest.len()..].trim();
+            let vlow = val.to_ascii_lowercase();
+            if let Some(after) = vlow.strip_prefix("connected:") {
+                let loc = val[val.len() - after.len()..].trim();
+                let (a, b) = loc.split_once('-').map_or((loc, ""), |(x, y)| (x.trim(), y.trim()));
+                return (State::Connected, a.to_string(), b.to_string());
+            }
+            if vlow.starts_with("connected") {
+                return (State::Connected, String::new(), String::new());
+            }
+            if vlow.starts_with("connecting") {
+                return (State::Connecting, String::new(), String::new());
+            }
+        }
+    }
+    (State::Disconnected, String::new(), String::new())
+}
+
+fn read_windscribe(adapters: &[ActiveTunnel], out: &mut Nord) {
+    if let Some(cli) = windscribe_cli() {
+        if let Some(text) = run_cli_output(&cli, &["status"]) {
+            let (state, loc_a, loc_b) = parse_windscribe_status(&text);
+            out.state = state;
+            out.protocol = "WireGuard".into();
+            if let Some(c) = find_country(&loc_a).or_else(|| find_country(&loc_b)) {
+                out.code = c.code.clone();
+                out.country = c.name.clone();
+                out.city = if loc_a.eq_ignore_ascii_case(&c.name) { loc_b } else { loc_a };
+                (out.lat, out.lon) = (c.lat, c.lon);
+            } else {
+                out.country = loc_a;
+                out.city = loc_b;
+            }
+            return;
+        }
+    }
+    if let Some(t) = adapters.iter().find(|t| t.provider == Provider::Windscribe) {
+        out.state = State::Connected;
+        out.protocol = t.protocol.into();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Proton VPN backend (live state + country/IP from local logs + adapter)
+// ---------------------------------------------------------------------------
+
+fn parse_proton_log_tail(text: &str) -> Option<(String, String)> {
+    // Matches lines like `Connected to CH#42 (185.159.157.1)` or `Server: FR#105`
+    for line in text.lines().rev() {
+        if !line.contains('#') {
+            continue;
+        }
+        for tok in line.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | '[' | ']')) {
+            if let Some((prefix, num)) = tok.split_once('#') {
+                let code = prefix.trim();
+                if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && !num.is_empty() && num.bytes().take(1).all(|b| b.is_ascii_digit()) {
+                    let ip = line
+                        .split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | ':'))
+                        .find(|t| t.split('.').count() == 4 && t.split('.').all(|p| p.parse::<u8>().is_ok()))
+                        .unwrap_or("")
+                        .to_string();
+                    return Some((code.to_string(), ip));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_proton(adapters: &[ActiveTunnel], out: &mut Nord) {
+    let up = adapters.iter().find(|t| t.provider == Provider::ProtonVpn);
+    let Some(t) = up else { return };
+    out.state = State::Connected;
+    out.protocol = t.protocol.into();
+
+    let log_candidates = [local_app_data().join("Proton").join("Proton VPN").join("Logs").join("client-logs.txt"), local_app_data().join("ProtonVPN").join("Logs").join("app-logs.txt")];
+    for p in log_candidates {
+        if let Some(text) = read_tail(&p, 48 * 1024) {
+            if let Some((code, ip)) = parse_proton_log_tail(&text) {
+                out.ip = ip;
+                if let Some(c) = find_country(&code) {
+                    out.code = c.code.clone();
+                    out.country = c.name.clone();
+                    (out.lat, out.lon) = (c.lat, c.lon);
+                } else {
+                    out.code = code;
+                }
+                break;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified multi-VPN reader & controller
+// ---------------------------------------------------------------------------
+
+pub fn read() -> Nord {
+    read_preferred(None)
+}
+
+/// Reads the live state for `preferred` provider, or auto-selects the active/best installed VPN.
+pub fn read_preferred(preferred: Option<Provider>) -> Nord {
+    let mut providers = installed_providers();
+    let adapters = scan_adapters();
+
+    // Ensure any active adapter's provider is represented in the detected provider list.
+    for t in &adapters {
+        if t.provider != Provider::None && !providers.contains(&t.provider) {
+            providers.push(t.provider);
+        }
+    }
+
+    if providers.is_empty() {
+        return Nord::default();
+    }
+
+    let chosen = preferred.filter(|p| providers.contains(p)).or_else(|| adapters.first().map(|t| t.provider)).unwrap_or(providers[0]);
+
+    let brand = adapters.iter().find(|t| t.provider == chosen).map(|t| t.brand).unwrap_or_else(|| chosen.label());
+    let mut out =
+        Nord { installed: true, provider: chosen, provider_label: brand.to_string(), providers, can_toggle: chosen.can_toggle(), can_pick_country: chosen.can_pick_country(), ..Default::default() };
+
+    match chosen {
+        Provider::NordVpn => read_nord(&adapters, &mut out),
+        Provider::Mullvad => read_mullvad(&adapters, &mut out),
+        Provider::Tailscale => read_tailscale(&mut out),
+        Provider::Windscribe => read_windscribe(&adapters, &mut out),
+        Provider::ProtonVpn => read_proton(&adapters, &mut out),
+        Provider::WireGuard | Provider::Generic => {
+            if let Some(t) = adapters.iter().find(|t| t.provider == chosen) {
+                out.state = State::Connected;
+                out.protocol = t.protocol.into();
+                out.server = t.alias.clone();
+            }
+        }
+        Provider::None => {}
     }
     out
 }
 
-fn spawn_cli(args: &[&str]) -> bool {
-    let Some(exe) = exe_path() else { return false };
-    let dir = exe.parent().unwrap_or_else(|| Path::new(r"C:\Program Files\NordVPN"));
-    Command::new(&exe).args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW.0).spawn().is_ok()
-}
-
-pub fn connect_quick() -> bool {
-    spawn_cli(&["-c"])
-}
-
-pub fn connect_country(country: &str) -> bool {
-    if country.trim().is_empty() {
-        return connect_quick();
+pub fn connect_quick_for(provider: Provider) -> bool {
+    match provider {
+        Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c"])),
+        Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["connect"])),
+        Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", "best"])),
+        Provider::Tailscale => {
+            let Some(cli) = tailscale_cli() else { return false };
+            if let Some(target) = find_tailscale_exit_target("") {
+                spawn_detached(&cli, &["set", &format!("--exit-node={target}")])
+            } else {
+                spawn_detached(&cli, &["up"])
+            }
+        }
+        _ => open_app_for(provider),
     }
-    spawn_cli(&["-c", "-g", country])
 }
 
-pub fn disconnect() -> bool {
-    spawn_cli(&["-d"])
+pub fn connect_country_for(provider: Provider, country: &str) -> bool {
+    if country.trim().is_empty() {
+        return connect_quick_for(provider);
+    }
+    match provider {
+        Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c", "-g", country])),
+        Provider::Mullvad => {
+            let Some(cli) = mullvad_cli() else { return false };
+            let code = find_country(country).map(|c| c.code.to_ascii_lowercase()).unwrap_or_else(|| country.to_ascii_lowercase());
+            let _ = run_cli_output(&cli, &["relay", "set", "location", &code]);
+            spawn_detached(&cli, &["connect"])
+        }
+        Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", country])),
+        Provider::Tailscale => {
+            let Some(cli) = tailscale_cli() else { return false };
+            let Some(target) = find_tailscale_exit_target(country) else { return false };
+            spawn_detached(&cli, &["set", &format!("--exit-node={target}")])
+        }
+        _ => open_app_for(provider),
+    }
 }
 
-pub fn open_app() -> bool {
-    spawn_cli(&[])
+pub fn disconnect_for(provider: Provider) -> bool {
+    match provider {
+        Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-d"])),
+        Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
+        Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
+        Provider::Tailscale => tailscale_cli().is_some_and(|e| spawn_detached(&e, &["set", "--exit-node="])),
+        _ => open_app_for(provider),
+    }
+}
+
+pub fn open_app_for(provider: Provider) -> bool {
+    let exe = match provider {
+        Provider::NordVpn => nord_exe(),
+        Provider::Mullvad => mullvad_gui().or_else(mullvad_cli),
+        Provider::ProtonVpn => proton_gui(),
+        Provider::Tailscale => tailscale_gui().or_else(tailscale_cli),
+        Provider::Windscribe => windscribe_gui(),
+        Provider::WireGuard => wireguard_gui(),
+        Provider::Generic | Provider::None => return false,
+    };
+    exe.is_some_and(|e| spawn_detached(&e, &[]))
 }
 
 #[cfg(test)]
@@ -392,5 +1018,33 @@ mod tests {
         assert_eq!(cat.countries, vec![Country { code: "CH".into(), name: "Switzerland".into(), lat: 47.37, lon: 8.54 }]);
         let m = cat.by_ip.get("187.15.173.71").unwrap();
         assert_eq!((m.code.as_str(), m.country.as_str(), m.city.as_str(), m.server.as_str()), ("CH", "Switzerland", "Zurich", "Switzerland #101"));
+    }
+
+    #[test]
+    fn classifies_multi_vpn_adapters_and_skips_virtual_dev_nics() {
+        assert_eq!(classify_adapter("NordLynx", "NordLynx Tunnel").map(|t| t.provider), Some(Provider::NordVpn));
+        assert_eq!(classify_adapter("Mullvad", "Mullvad Tunnel").map(|t| t.provider), Some(Provider::Mullvad));
+        assert_eq!(classify_adapter("ProtonVPN", "ProtonVPN Tunnel").map(|t| t.provider), Some(Provider::ProtonVpn));
+        assert_eq!(classify_adapter("Tailscale", "Tailscale Tunnel").map(|t| t.provider), Some(Provider::Tailscale));
+        assert_eq!(classify_adapter("SurfsharkWireGuard", "Wintun").map(|t| t.brand), Some("Surfshark"));
+        assert_eq!(classify_adapter("CloudflareWARP", "Cloudflare WARP").map(|t| t.brand), Some("Cloudflare WARP"));
+        assert_eq!(classify_adapter("vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter"), None);
+    }
+
+    #[test]
+    fn parses_mullvad_windscribe_proton_and_tailscale() {
+        let mv = "Connected\nRelay: ch-zrh-wg-001\nVisible location: Switzerland, Zurich. IPv4: 185.213.154.10\n";
+        let (st, co, ci, srv, ip) = parse_mullvad_status(mv);
+        assert_eq!((st, co.as_str(), ci.as_str(), srv.as_str(), ip.as_str()), (State::Connected, "Switzerland", "Zurich", "ch-zrh-wg-001", "185.213.154.10"));
+
+        let ws = "Connect state: Connected: France - Paris\n";
+        assert_eq!(parse_windscribe_status(ws), (State::Connected, "France".into(), "Paris".into()));
+
+        let pr = "2026-12-31 INFO Connected to CH#42 (185.159.157.1)";
+        assert_eq!(parse_proton_log_tail(pr), Some(("CH".into(), "185.159.157.1".into())));
+
+        let ts = r#"{"ExitNodeStatus":{"ID":"n1","Online":true,"TailscaleIPs":["100.64.0.1/32"]},"Peer":{"k":{"ID":"n1","HostName":"jp-tyo","ExitNodeOption":true,"TailscaleIPs":["100.64.0.1"],"Location":{"Country":"Japan","CountryCode":"JP","City":"Tokyo"}}}}"#;
+        let (st, co, code, ci, ip, list) = parse_tailscale_status(ts);
+        assert_eq!((st, co.as_str(), code.as_str(), ci.as_str(), ip.as_str(), list.len()), (State::Connected, "Japan", "JP", "Tokyo", "100.64.0.1", 1));
     }
 }

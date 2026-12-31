@@ -91,11 +91,16 @@ fn draw_flag(ui: &mut Ui, box_r: Rect, code: &str) {
     super::flags::draw(ui, box_r, code);
 }
 
-/// Minimalist NordVPN mountain-in-ring vector emblem (replaces the hollow outline shield).
+/// Minimalist vector VPN emblem (NordVPN mountain-in-ring for NordVPN; clean lock-in-ring for other VPNs).
 pub fn draw_vpn_mark(ui: &mut Ui, box_r: Rect, col: Color) {
     let (cx, cy) = (box_r.cx(), box_r.cy());
     ui.p.ring(cx, cy, 7.2, 1.35, 1.0, col, Color::BLACK.alpha(0.0));
-    ui.p.fill_poly(&[(cx - 4.8, cy + 3.4), (cx - 1.9, cy - 1.4), (cx - 0.3, cy + 0.9), (cx + 1.5, cy - 2.6), (cx + 4.8, cy + 3.4), (cx, cy + 4.5)], col);
+    if ui.st.nord.nord.provider == nordvpn::Provider::NordVpn {
+        ui.p.fill_poly(&[(cx - 4.8, cy + 3.4), (cx - 1.9, cy - 1.4), (cx - 0.3, cy + 0.9), (cx + 1.5, cy - 2.6), (cx + 4.8, cy + 3.4), (cx, cy + 4.5)], col);
+    } else {
+        ui.p.ring(cx, cy - 1.6, 2.2, 1.25, 1.0, col, Color::BLACK.alpha(0.0));
+        ui.p.fill(rect(cx - 3.3, cy - 0.8, 6.6, 5.2), 1.5, col);
+    }
 }
 
 /// Borderless frosted glass surface matching native macOS Control Center / Smooth Liquid Glass.
@@ -109,7 +114,7 @@ fn glass_capsule(ui: &Ui, r: Rect, radius: f32, tint: Option<Color>) {
 }
 
 fn entries(st: &State) -> Vec<Entry> {
-    let all = nordvpn::countries();
+    let all = nordvpn::countries_for(&st.nord.nord);
     let q = st.draft(Field::Vpn).trim().to_ascii_lowercase();
     if !q.is_empty() {
         let mut hits: Vec<(i32, &Country)> = all
@@ -306,7 +311,7 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
     // Minimalist clickable country dots (only in the open right map zone so they never collide with the sidebar).
     let pin_zone = rect(right.x + 14.0, right.y + 72.0, right.w - 28.0, (right.h - 166.0).max(40.0));
     let mut placed: Vec<(f32, f32)> = Vec::new();
-    let all = nordvpn::countries();
+    let all = nordvpn::countries_for(&st.nord.nord);
     let pin_col = if c.dark { Color::WHITE.alpha(0.58) } else { Color::BLACK.alpha(0.48) };
     let pin_halo = if c.dark { Color::WHITE.alpha(0.11) } else { Color::BLACK.alpha(0.08) };
 
@@ -394,9 +399,14 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     glass_capsule(ui, hero, 14.0, (state != NordConn::Disconnected).then_some(active_tint));
     let mut hq = hero.inset(12.0, 7.0);
 
-    let (btn_label, btn_kind, btn_act) = match state {
-        NordConn::Connected | NordConn::Connecting => (tr("Disconnect"), Kind::Normal, Act::NordDisconnect),
-        NordConn::Disconnected => (tr("Connect"), Kind::Primary, Act::NordQuick),
+    let prov_name = st.nord.nord.provider_name();
+    let (btn_label, btn_kind, btn_act) = if !st.nord.nord.can_toggle {
+        (tr("Open"), Kind::Normal, Act::NordOpen)
+    } else {
+        match state {
+            NordConn::Connected | NordConn::Connecting => (tr("Disconnect"), Kind::Normal, Act::NordDisconnect),
+            NordConn::Disconnected => (tr("Connect"), Kind::Primary, Act::NordQuick),
+        }
     };
     let bw = (ui.p.measure(btn_label, 12.5, 600).ceil() + 26.0).clamp(88.0, 142.0);
     let btn = hq.cut_right(bw).center(bw, 30.0);
@@ -417,13 +427,14 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
         NordConn::Connected => tr("Connected").into(),
         NordConn::Connecting if !active_country.is_empty() => format!("{active_country}…"),
         NordConn::Connecting => loc("Connecting…", "Connexion…").into(),
-        NordConn::Disconnected => loc("Fastest server", "Serveur le plus rapide").into(),
+        NordConn::Disconnected if st.nord.nord.can_toggle => loc("Fastest server", "Serveur le plus rapide").into(),
+        NordConn::Disconnected => prov_name.to_string(),
     };
     let sub_str = match state {
-        NordConn::Connected if !st.nord.nord.city.is_empty() => format!("{} · NordVPN", st.nord.nord.city),
-        NordConn::Connected => loc("Protected · NordVPN", "Protégé · NordVPN").into(),
+        NordConn::Connected if !st.nord.nord.city.is_empty() => format!("{} · {prov_name}", st.nord.nord.city),
+        NordConn::Connected => format!("{} · {prov_name}", loc("Protected", "Protégé")),
         NordConn::Connecting => loc("Securing tunnel…", "Sécurisation du tunnel…").into(),
-        NordConn::Disconnected => "NordVPN".into(),
+        NordConn::Disconnected => prov_name.to_string(),
     };
     ui.text(&title_str, rect(hq.x, hq.y + 1.0, hq.w, 18.0), 13.0, 600, c.text);
     ui.text(&sub_str, rect(hq.x, hq.y + 19.0, hq.w, 14.5), 11.0, 400, if state == NordConn::Connected { c.good } else { c.dim });
@@ -436,11 +447,12 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == Some(r), Act::NordRegion(r))).collect();
     ui.segments(seg_r, &segs);
 
-    // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Open NordVPN).
+    // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Open VPN app).
     let foot = rect(right.x + 10.0, right.bottom() - 50.0, right.w - 24.0, 36.0);
     glass_capsule(ui, foot, 12.0, None);
     let mut fq = foot.inset(12.0, 0.0);
-    ui.icon_button(fq.cut_right(28.0).center(26.0, 26.0), g::WINDOW, loc("Open NordVPN", "Ouvrir NordVPN"), Act::NordOpen);
+    let open_tip = format!("{} {prov_name}", loc("Open", "Ouvrir"));
+    ui.icon_button(fq.cut_right(28.0).center(26.0, 26.0), g::WINDOW, &open_tip, Act::NordOpen);
     fq.cut_right(6.0);
 
     let dot_col = match state {
@@ -480,7 +492,8 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
             }
         }
         NordConn::Connecting => loc("Handshake in progress", "Connexion en cours").into(),
-        NordConn::Disconnected => loc("Click a pin or choose a country", "Clique un point ou choisis un pays").into(),
+        NordConn::Disconnected if st.nord.nord.can_pick_country => loc("Click a pin or choose a country", "Clique un point ou choisis un pays").into(),
+        NordConn::Disconnected => format!("{} {prov_name}", loc("Connect via", "Connecter via")),
     };
     ui.text(&meta, fq, 11.5, 400, c.dim);
 }
@@ -490,7 +503,7 @@ pub fn draw(ui: &mut Ui) {
     let full = ui.p.area();
 
     if !st.nord.nord.installed {
-        return ui.empty(full, g::SHIELD, loc("NordVPN is not installed", "NordVPN n'est pas installé"), "");
+        return ui.empty(full, g::SHIELD, loc("No VPN detected", "Aucun VPN détecté"), "");
     }
 
     let (state, active_country, active_code) = effective(st);
@@ -510,7 +523,7 @@ pub fn draw(ui: &mut Ui) {
     side.cut_top(8.0);
     ui.field(search_r, Field::Vpn, tr("Search"), Some(g::SEARCH), 13.0);
 
-    if st.draft(Field::Vpn).trim().is_empty() && state == NordConn::Disconnected {
+    if st.draft(Field::Vpn).trim().is_empty() && state == NordConn::Disconnected && st.nord.nord.can_toggle {
         let qr = side.cut_top(QUICK_H).inset(0.0, 2.0);
         side.cut_top(4.0);
         let fast_lbl = loc("Fastest server", "Serveur le plus rapide");

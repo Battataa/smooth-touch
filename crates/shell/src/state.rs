@@ -298,6 +298,8 @@ pub struct Discord {
 
 pub struct NordState {
     pub nord: smooth_platform::nordvpn::Nord,
+    /// User-selected VPN provider when multiple are installed (`None` = auto-detect active/best).
+    pub preferred: Option<smooth_platform::nordvpn::Provider>,
     /// Optimistic in-flight connect/disconnect `(connecting, target_country, until)`.
     pub pending: Option<(bool, String, Instant)>,
     /// Active region preset on the Liquid Glass world map (`None` while manually panned/zoomed).
@@ -320,7 +322,19 @@ impl Default for NordState {
     fn default() -> Self {
         let region = smooth_core::world_map::Region::default();
         let bounds = region.bounds();
-        Self { nord: Default::default(), pending: None, region: Some(region), view: bounds, cam_from: bounds, cam_to: bounds, cam_since: None, arc_origin: None, pulse_since: None, settling: false }
+        Self {
+            nord: Default::default(),
+            preferred: None,
+            pending: None,
+            region: Some(region),
+            view: bounds,
+            cam_from: bounds,
+            cam_to: bounds,
+            cam_since: None,
+            arc_origin: None,
+            pulse_since: None,
+            settling: false,
+        }
     }
 }
 
@@ -594,6 +608,7 @@ pub enum Act {
     NordPin(String),
     NordDisconnect,
     NordRegion(smooth_core::world_map::Region),
+    NordProvider(smooth_platform::nordvpn::Provider),
     NordOpen,
     TodoDone(usize),
     TodoDelete(usize),

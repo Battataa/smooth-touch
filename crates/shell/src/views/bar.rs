@@ -867,9 +867,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Vpn => {
             use smooth_platform::nordvpn::State as NordConn;
             let (state, _, code) = super::vpn::effective(st);
-            let tip = format!("NordVPN · {}", super::vpn::detail(st));
+            let prov = st.nord.nord.provider_name();
+            let tip = format!("{prov} · {}", super::vpn::detail(st));
             f.gap(EDGE);
-            chunk(f, st, "NordVPN", super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
+            chunk(f, st, prov, super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
                 f.add(24.0, |ui, r| {
                     if state != NordConn::Disconnected && !code.is_empty() {
                         super::flags::draw(ui, r, &code);

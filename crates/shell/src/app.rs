@@ -1322,7 +1322,7 @@ impl App {
             Tick::Nord => {
                 let open = self.panel() == Some(&What::Widget(Island::Vpn));
                 if self.st.cfg.bar.zone(Island::Vpn).is_some() || open {
-                    jobs::nord(&self.link);
+                    jobs::nord(&self.link, self.st.nord.preferred);
                     let fast = open || self.st.nord.pending.as_ref().is_some_and(|p| Instant::now() < p.2);
                     self.later(Tick::Nord, if fast { 600 } else { 3000 });
                 }

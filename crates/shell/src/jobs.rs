@@ -520,9 +520,9 @@ pub fn steam(link: &Link) {
     let link = link.clone();
     thread("steam", move || link.send(Msg::Steam(os::steam::library())));
 }
-pub fn nord(link: &Link) {
+pub fn nord(link: &Link, preferred: Option<os::nordvpn::Provider>) {
     let link = link.clone();
-    thread("nordvpn", move || link.send(Msg::Nord(os::nordvpn::read())));
+    thread("nordvpn", move || link.send(Msg::Nord(os::nordvpn::read_preferred(preferred))));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();
