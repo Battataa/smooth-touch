@@ -150,6 +150,8 @@ pub enum Tick {
     Landed,
     Display,
     Trim,
+    /// Nobody has used it for a while.
+    Rest,
     /// The wheel has stopped on the bar of a song.
     Seek,
     /// The second click of a double click on a tray icon did not come.
@@ -174,6 +176,9 @@ struct TrayMenu {
 const PAINT_AGAIN: u32 = 8;
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
+/// How long after the start, or after the last panel, memory is let go of, in milliseconds, and how long until the next time.
+const IDLE: u64 = 45_000;
+const IDLE_AGAIN: Duration = Duration::from_secs(180);
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 /// How long the pill of an upright bar lies there for what has just begun.
@@ -363,6 +368,7 @@ pub struct App {
     pub soft: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
+    rested: Option<Instant>,
     active: bool,
     tray_menu: Option<TrayMenu>,
     /// How fast the list goes on under it, and its last step.
@@ -593,6 +599,7 @@ impl App {
             focus_name: String::new(),
             soft: false,
             before: 0,
+            rested: None,
             passing: None,
             active: false,
             tray_menu: None,
@@ -682,6 +689,7 @@ impl App {
         a.refresh_apps();
         a.follow_steam();
         a.later(Tick::Discord, 0);
+        a.later(Tick::Rest, IDLE);
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         if a.effective_material() == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
@@ -1390,6 +1398,18 @@ impl App {
             Tick::Rooms if !taskbar::calm(Duration::from_millis(100)) => self.after(Tick::Rooms, 100),
             Tick::Rooms => self.rooms.follow(),
             Tick::Drives => self.look_for_drives(),
+            Tick::Rest => {
+                // While a panel is open this waits for it to close.
+                if self.shown.panel.is_none() {
+                    let soon = self.rested.map_or(Duration::ZERO, |t| IDLE_AGAIN.saturating_sub(t.elapsed()));
+                    if !soon.is_zero() {
+                        return self.later(Tick::Rest, soon.as_millis() as u64 + 1);
+                    }
+                    self.rested = Some(Instant::now());
+                    util::give_back();
+                    util::thread("rest", util::rest);
+                }
+            }
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -3689,6 +3709,7 @@ impl App {
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
+        self.later(Tick::Rest, IDLE);
         if back {
             self.hand_back();
         }
