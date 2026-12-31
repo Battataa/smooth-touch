@@ -315,6 +315,12 @@ struct Owner {
     message_only: bool,
 }
 
+/// The windows of the icons there are, apart from ours and those of Explorer.
+fn stale(icons: &[Icon], explorer: u32, pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    let ours = |p| p == 0 || p == explorer || p == std::process::id();
+    icons.iter().map(|i| i.hwnd).filter(|w| !ours(pid(*w))).collect()
+}
+
 /// How often each window was asked for its icon. Most programs never had one, so there has to be an end to it. What is new
 /// since is asked like any other.
 #[derive(Default)]
@@ -334,7 +340,8 @@ impl Asked {
         self.0.retain(|w, _| there.contains(w));
         // Leave a working program's ordinary windows alone. They may take its icon away and add it again.
         // Only the message-only windows need a request of their own, once per window in this pass.
-        let known: HashSet<_> = icons.iter().map(|i| i.hwnd).collect();
+        // One that came without a picture cannot be shown, so its program is asked as if there were none.
+        let known: HashSet<_> = icons.iter().filter(|i| i.hidden || i.image.is_some()).map(|i| i.hwnd).collect();
         let programs: HashSet<_> = known.iter().copied().map(pid).collect();
         let ours = std::process::id();
         windows
@@ -781,8 +788,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
                     if back {
+                        // What is here may have changed while Explorer was in front, so those are asked once as well.
                         let more = host.asked.missing(owners(), &host.icons, window_pid);
-                        ask.extend(more.into_iter().filter(|w| !ask.contains(w)).collect::<Vec<_>>());
+                        for w in more.into_iter().chain(stale(&host.icons, window_pid(bar), window_pid)) {
+                            if !ask.contains(&w) {
+                                ask.push(w);
+                            }
+                        }
                     }
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
@@ -1137,7 +1149,7 @@ mod tests {
             3 | 4 => 8,
             _ => std::process::id(),
         };
-        let icon = Icon { hwnd: 2, ..Default::default() };
+        let icon = Icon { hwnd: 2, image: Some(Pixels { w: 1, h: 1, bgra: vec![0; 4] }.into()), ..Default::default() };
         let windows = || (1..=5).map(|window| Owner { window, pid: owner(window), message_only: false }).collect();
         let mut asked = Asked::default();
         assert_eq!(asked.missing(windows(), &[icon], owner), [3, 4]);
@@ -1158,11 +1170,31 @@ mod tests {
                 Owner { pid: 0, ..message(6) },
             ]
         };
-        let mut icons = vec![Icon { hwnd: 1, ..Default::default() }, Icon { hwnd: 3, hidden: true, ..Default::default() }];
+        let seen = || Some(Pixels { w: 1, h: 1, bgra: vec![0; 4] }.into());
+        let mut icons = vec![Icon { hwnd: 1, image: seen(), ..Default::default() }, Icon { hwnd: 3, hidden: true, ..Default::default() }];
         let mut asked = Asked::default();
         assert_eq!(asked.missing(windows(), &icons, |_| pid), [4]);
-        icons.push(Icon { hwnd: 4, ..Default::default() });
+        icons.push(Icon { hwnd: 4, image: seen(), ..Default::default() });
         assert!(asked.missing(windows(), &icons, |_| pid).is_empty());
+    }
+    #[test]
+    fn an_icon_without_a_picture_is_asked_for_again() {
+        let pid = std::process::id() + 1;
+        let windows = || vec![Owner { window: 1, pid, message_only: false }];
+        let mut icons = vec![Icon { hwnd: 1, ..Default::default() }];
+        let mut asked = Asked::default();
+        assert_eq!(asked.missing(windows(), &icons, |_| pid), [1]);
+        icons[0].hidden = true;
+        assert!(asked.missing(windows(), &icons, |_| pid).is_empty(), "its program wants it that way");
+        icons[0] = Icon { hwnd: 1, image: Some(Pixels { w: 1, h: 1, bgra: vec![0; 4] }.into()), ..Default::default() };
+        assert!(asked.missing(windows(), &icons, |_| pid).is_empty());
+    }
+    #[test]
+    fn what_changed_behind_explorer_is_asked_for() {
+        let own = std::process::id();
+        let owner = |h| [0, own, own + 1, own + 2][h as usize];
+        let icons: Vec<_> = (0..4).map(|hwnd| Icon { hwnd, ..Default::default() }).collect();
+        assert_eq!(stale(&icons, own + 2, owner), [2], "not a window that is gone, ours or one of Explorer");
     }
     #[test]
     fn nobody_is_asked_for_an_icon_forever() {
