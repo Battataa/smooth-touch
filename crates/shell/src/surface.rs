@@ -1134,7 +1134,11 @@ impl Page {
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
-                        pics.InsertAtTop(&holder)?;
+                        if matches!(s.draw, Drawn::Plate(..)) {
+                            pics.InsertAtBottom(&holder)?;
+                        } else {
+                            pics.InsertAtTop(&holder)?;
+                        }
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
@@ -1152,7 +1156,7 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw.turns() || cover { (0.5, 0.5) } else { edge.anchor() };
+                        let ground = if s.draw.turns() || cover || matches!(s.draw, Drawn::Plate(..)) { (0.5, 0.5) } else { edge.anchor() };
                         let (x, y) = if cover { cx.st.lifted_grip } else { (0.0, 0.0) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0 + x * k, Y: r.h * ground.1 + y * k, Z: 0.0 })?;
                     }

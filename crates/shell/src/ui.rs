@@ -238,6 +238,8 @@ pub enum Drawn {
     /// The cover of a game, and its icon and name while there is none.
     Cover(Option<Rc<Bitmap>>, Option<Rc<Bitmap>>, String),
     Dot(Color),
+    /// What lies under a picture, with corners as round as that.
+    Plate(Color, f32),
     /// The mark of Start.
     Mark,
     Glyph(char, Color),
@@ -257,6 +259,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Cover(a, i, n), Drawn::Cover(b, j, m)) => [a, i].map(|x| x.as_ref().map(Rc::as_ptr)) == [b, j].map(|x| x.as_ref().map(Rc::as_ptr)) && n == m,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Plate(a, x), Drawn::Plate(b, y)) => a == b && x == y,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
             (Drawn::Glyph(a, x), Drawn::Glyph(b, y)) => a == b && x == y,
             _ => false,
@@ -693,6 +696,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Cover(b, i, n) => crate::views::steam::cover(p, c, b.as_deref(), i.as_deref(), n, r, 1.0),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Plate(col, q) => p.fill(r, *q, *col),
         Drawn::Glyph(g, col) => p.icon(*g, r, (r.h * 0.62).round(), *col),
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {

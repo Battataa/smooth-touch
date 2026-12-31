@@ -1408,7 +1408,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let icon = place(r);
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0, c.warn.alpha(0.22));
+                // It grows with the icon. Those that come later lie below.
+                ui.out.sprites.push(Sprite { key: format!("plate:{key}"), r: cell(icon, edge, 36.0, 34.0), draw: Drawn::Plate(c.warn.alpha(0.22), 11.0), badge: None, magnify: true });
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes
