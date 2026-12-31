@@ -28,6 +28,7 @@ pub mod media;
 pub mod mouse;
 pub mod net;
 pub mod night;
+pub mod nordvpn;
 pub mod notify;
 pub mod ocr;
 pub mod opencode;

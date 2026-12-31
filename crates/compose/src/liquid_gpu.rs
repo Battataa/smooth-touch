@@ -274,8 +274,8 @@ struct Ramp {
     w: u32,
     h: u32,
 }
-/// So many are enough for the parts of a frame while the card still reads those of the one before.
-const RAMPS: usize = 6;
+/// Three staging slots keep frame pacing smooth while halving shared GPU/RAM usage on unified-memory ARM64.
+const RAMPS: usize = 3;
 
 pub struct LiquidGpu {
     device: ID3D11Device,

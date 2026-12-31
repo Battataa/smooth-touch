@@ -197,6 +197,8 @@ pub enum Menu {
     Language,
     /// Emoji categories and display sizes.
     Emoji,
+    /// NordVPN quick actions and recent countries.
+    Vpn,
     /// The calendars to choose from, for the months and as the second one.
     Calendar,
     SecondCalendar,
@@ -294,6 +296,13 @@ pub struct Discord {
     pub pictures: HashMap<String, Rc<Bitmap>>,
 }
 
+#[derive(Default)]
+pub struct NordState {
+    pub nord: smooth_platform::nordvpn::Nord,
+    /// Optimistic in-flight connect/disconnect `(connecting, target_country, until)`.
+    pub pending: Option<(bool, String, Instant)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -318,6 +327,8 @@ pub enum Field {
     Clips,
     /// The search in the emoji picker.
     Emoji,
+    /// Country search inside the NordVPN island panel.
+    Vpn,
     /// Message composer for the attached T3 Code taskbar drawer.
     T3Chat,
     /// The search in the settings.
@@ -471,6 +482,10 @@ pub enum Act {
     Edit(String),
     Emoji(bool),
     EmojiGroup(Option<usize>),
+    NordQuick,
+    NordCountry(String),
+    NordDisconnect,
+    NordOpen,
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -989,6 +1004,7 @@ pub struct State {
     pub timer: Option<Timer>,
     pub steam: smooth_core::steam::Library,
     pub discord: Discord,
+    pub nord: NordState,
     /// The games that are being played.
     pub playing: Vec<String>,
     /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
@@ -1230,6 +1246,7 @@ impl State {
             timer: None,
             steam: Default::default(),
             discord: Default::default(),
+            nord: Default::default(),
             steam_status: None,
             playing: vec![],
             lifted: None,

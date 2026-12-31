@@ -1118,6 +1118,44 @@ impl App {
             }
             Act::Emoji(on) => self.show_emojis(on),
             Act::EmojiGroup(g) => self.emoji_group(g),
+            Act::NordQuick => {
+                let target = self.st.nord.nord.recent.first().map(|c| c.name.clone()).unwrap_or_default();
+                self.st.nord.pending = Some((true, target, Instant::now() + Duration::from_secs(12)));
+                self.dirty |= topic::NET;
+                let link = self.link.clone();
+                util::thread("nordvpn-cmd", move || {
+                    let _ = smooth_platform::nordvpn::connect_quick();
+                    link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read()));
+                });
+                self.later(crate::app::Tick::Nord, 700);
+            }
+            Act::NordCountry(country) => {
+                self.st.nord.pending = Some((true, country.clone(), Instant::now() + Duration::from_secs(14)));
+                self.st.drafts.remove(&Field::Vpn);
+                self.dirty |= topic::NET | topic::EDIT;
+                let link = self.link.clone();
+                util::thread("nordvpn-cmd", move || {
+                    let _ = smooth_platform::nordvpn::connect_country(&country);
+                    link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read()));
+                });
+                self.later(crate::app::Tick::Nord, 700);
+            }
+            Act::NordDisconnect => {
+                self.st.nord.pending = Some((false, String::new(), Instant::now() + Duration::from_secs(10)));
+                self.dirty |= topic::NET;
+                let link = self.link.clone();
+                util::thread("nordvpn-cmd", move || {
+                    let _ = smooth_platform::nordvpn::disconnect();
+                    link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read()));
+                });
+                self.later(crate::app::Tick::Nord, 600);
+            }
+            Act::NordOpen => {
+                self.close(false);
+                util::thread("nordvpn-cmd", || {
+                    let _ = smooth_platform::nordvpn::open_app();
+                });
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -1454,6 +1492,11 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Emoji => {}
+            Field::Vpn => {
+                if let Some(country) = crate::views::vpn::first_match(&self.st) {
+                    self.act(Act::NordCountry(country), self.keyboard());
+                }
+            }
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

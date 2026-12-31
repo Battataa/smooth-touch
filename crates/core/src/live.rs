@@ -87,6 +87,8 @@ pub struct Pace {
 impl Pace {
     /// So many looks without a change, and the picture counts as standing still.
     const PATIENCE: u32 = 30;
+    /// After sustained stillness with zero pixel changes, stretch capture interval further to save battery/GPU.
+    const DEEP_REST: u32 = 48;
     /// So many changes, never more than `GAP` looks apart, and something is really on the move. A blinking cursor is not.
     const BUSY: u32 = 3;
     const GAP: u32 = 8;
@@ -109,8 +111,10 @@ impl Pace {
             Duration::ZERO
         } else if self.still < Self::PATIENCE {
             self.moving
-        } else {
+        } else if self.still < Self::DEEP_REST {
             self.resting
+        } else {
+            self.resting.saturating_mul(4).min(Duration::from_millis(850))
         }
     }
 }
@@ -234,6 +238,10 @@ mod tests {
             assert_eq!(p.next(false), fast);
         }
         assert_eq!(p.next(false), slow);
+        for _ in 0..(Pace::DEEP_REST - Pace::PATIENCE) {
+            p.next(false);
+        }
+        assert_eq!(p.next(false), Duration::from_millis(400));
         assert_eq!(p.next(true), fast);
     }
     #[test]

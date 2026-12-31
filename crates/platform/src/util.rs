@@ -522,8 +522,21 @@ pub fn foreground(w: HWND) {
     }
 }
 
+/// Marks the current worker thread as Windows 11 EcoQoS so Snapdragon/ARM64 schedules it on efficiency cores.
+fn set_thread_eco_qos() {
+    let state =
+        THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED, StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED };
+    unsafe {
+        let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state as *const _ as *const std::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
+    }
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    let eco = !matches!(name, "glass-loop" | "frames" | "audio" | "sound" | "tray" | "windows" | "keys" | "shortcuts" | "nordvpn-cmd");
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
+        if eco {
+            set_thread_eco_qos();
+        }
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
     });

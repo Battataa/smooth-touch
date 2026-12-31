@@ -217,6 +217,8 @@ impl List<'_, '_, '_> {
             tr("Steam is not on this computer")
         } else if i == Island::Discord && !self.ui.st.apps.iter().any(|a| a.name == "Discord") {
             "Discord is not on this computer"
+        } else if i == Island::Vpn && !self.ui.st.nord.nord.installed {
+            "NordVPN is not on this computer"
         } else {
             ""
         }
@@ -376,6 +378,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Custom => "Custom widgets",
         Island::Steam => "Steam",
         Island::Discord => "Discord",
+        Island::Vpn => "NordVPN",
         Island::Utility => tr("Tablet utility island"),
     }
 }
@@ -1162,6 +1165,9 @@ fn steam(l: &mut List) {
     l.section("Discord");
     let on = cfg.bar.zone(Island::Discord).is_some();
     l.switch(island_name(Island::Discord), "Mute, deafen, chats and servers, while Discord is running", on, Act::Set(Rc::new(move |c| c.bar.put(Island::Discord, (!on).then_some(Zone::Middle)))));
+    l.section("NordVPN");
+    let on = cfg.bar.zone(Island::Vpn).is_some();
+    l.switch(island_name(Island::Vpn), "Live VPN status and one-click country switching on the bar", on, Act::Set(Rc::new(move |c| c.bar.put(Island::Vpn, (!on).then_some(Zone::Middle)))));
     l.section(tr("Network"));
     let on = cfg.bar.zone(Island::Network).is_some();
     l.switch(island_name(Island::Network), "On the bar, how fast it is right now", on, Act::Set(Rc::new(move |c| c.bar.put(Island::Network, (!on).then_some(Zone::Middle)))));

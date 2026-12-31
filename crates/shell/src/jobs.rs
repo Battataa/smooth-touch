@@ -103,6 +103,7 @@ pub enum Msg {
     AppsChanged,
     Steam(smooth_core::steam::Library),
     Discord(os::discord::Answer),
+    Nord(os::nordvpn::Nord),
     /// Steam has written something down.
     SteamChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -518,6 +519,10 @@ pub fn uninstall(link: &Link, a: os::apps::App) {
 pub fn steam(link: &Link) {
     let link = link.clone();
     thread("steam", move || link.send(Msg::Steam(os::steam::library())));
+}
+pub fn nord(link: &Link) {
+    let link = link.clone();
+    thread("nordvpn", move || link.send(Msg::Nord(os::nordvpn::read())));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();

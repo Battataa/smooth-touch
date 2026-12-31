@@ -138,6 +138,7 @@ pub enum Tick {
     Agents,
     Steam,
     Discord,
+    Nord,
     /// Has somebody else changed the settings file?
     Reread,
     /// Is there a new version?
@@ -707,6 +708,7 @@ impl App {
         a.refresh_apps();
         a.follow_steam();
         a.later(Tick::Discord, 0);
+        a.later(Tick::Nord, 0);
         a.later(Tick::Rest, IDLE);
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
@@ -1307,6 +1309,14 @@ impl App {
                 if self.st.cfg.bar.zone(Island::Discord).is_some() {
                     self.discord(os::discord::Cmd::Look { all: crate::views::discord::open(self.panel()) });
                     self.later(Tick::Discord, 500);
+                }
+            }
+            Tick::Nord => {
+                let open = self.panel() == Some(&What::Widget(Island::Vpn));
+                if self.st.cfg.bar.zone(Island::Vpn).is_some() || open {
+                    jobs::nord(&self.link);
+                    let fast = open || self.st.nord.pending.as_ref().is_some_and(|p| Instant::now() < p.2);
+                    self.later(Tick::Nord, if fast { 600 } else { 3000 });
                 }
             }
             Tick::Steam => {
@@ -2205,6 +2215,23 @@ impl App {
             Msg::Discord(os::discord::Answer::Pictures(v)) => {
                 st.discord.pictures.extend(v.into_iter().map(|(name, p)| (name, Bitmap::new(p.w, p.h, p.bgra))));
                 self.dirty |= topic::DISCORD;
+            }
+            Msg::Nord(nord) => {
+                if let Some((connecting, target, until)) = &st.nord.pending {
+                    let expired = Instant::now() >= *until;
+                    let reached = if *connecting {
+                        nord.state == os::nordvpn::State::Connected && (target.is_empty() || nord.country.eq_ignore_ascii_case(target))
+                    } else {
+                        nord.state == os::nordvpn::State::Disconnected
+                    };
+                    if expired || reached {
+                        st.nord.pending = None;
+                    }
+                }
+                if st.nord.nord != nord {
+                    st.nord.nord = nord;
+                    self.dirty |= topic::NET;
+                }
             }
             // During a download there are many of these, and one look a second is enough.
             Msg::SteamChanged => {
@@ -3818,6 +3845,11 @@ impl App {
             What::Widget(Island::Discord) => {
                 self.later(Tick::Discord, 0);
             }
+            What::Widget(Island::Vpn) => {
+                self.st.drafts.insert(Field::Vpn, TextBox::default());
+                self.set_field(Some(Field::Vpn));
+                self.later(Tick::Nord, 0);
+            }
             What::Widget(Island::Steam) => {
                 // Steam may have fetched a cover since it was looked for.
                 self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
@@ -4824,6 +4856,9 @@ impl App {
         }
         if was.bar.zone(Island::Discord).is_none() && now.bar.zone(Island::Discord).is_some() {
             self.later(Tick::Discord, 0);
+        }
+        if was.bar.zone(Island::Vpn).is_none() && now.bar.zone(Island::Vpn).is_some() {
+            self.later(Tick::Nord, 0);
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);

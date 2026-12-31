@@ -61,6 +61,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Steam => super::steam::size(st, ctx),
             Island::Discord => super::discord::size(st, ctx),
+            Island::Vpn => super::vpn::size(st, ctx),
             Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
@@ -267,6 +268,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Custom => custom(ui, a),
         Island::Steam => super::steam::draw(ui),
         Island::Discord => super::discord::draw(ui),
+        Island::Vpn => super::vpn::draw(ui),
         Island::Wallpaper => {
             let show_engine = st.cfg.bar.wallpaper_engine;
             let engine_running = show_engine && st.wall_engine_running;
@@ -1449,6 +1451,9 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
     if *w == What::Widget(Island::Discord) {
         return super::discord::body(ui);
+    }
+    if *w == What::Widget(Island::Vpn) {
+        return super::vpn::body(ui);
     }
     if *w == What::Widget(Island::Steam) {
         return super::steam::body(ui);

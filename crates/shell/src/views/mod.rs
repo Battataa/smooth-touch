@@ -15,6 +15,7 @@ pub mod start;
 pub mod steam;
 pub mod switcher;
 pub mod update;
+pub mod vpn;
 pub mod welcome;
 pub mod widgets;
 
@@ -125,6 +126,8 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Steam) => STEAM | ICONS | VIEW,
         What::Island(I::Discord) => DISCORD | NOTES | ICONS,
         What::Widget(I::Discord) => DISCORD | NOTES | ICONS | VIEW,
+        What::Island(I::Vpn) => NET,
+        What::Widget(I::Vpn) => NET | EDIT | VIEW,
         What::Island(I::Custom | I::Utility) | What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
@@ -382,7 +385,7 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
 pub const PANEL: f32 = 400.0;
 /// Whether an island has several buttons, each with a panel of its own.
 pub fn has_buttons(st: &State, monitor: isize, i: Island) -> bool {
-    matches!(i, Island::Status | Island::Discord) || st.stats_on(monitor).first() == Some(&i)
+    matches!(i, Island::Status | Island::Discord | Island::Vpn) || st.stats_on(monitor).first() == Some(&i)
 }
 /// Whether an island keeps its buttons in sight when it turns into a panel. On an upright bar none does, and the buttons,
 /// which stand below each other there, are part of its own picture.

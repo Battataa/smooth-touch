@@ -432,7 +432,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Utility => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Vpn | Island::Utility => None,
     }
 }
 
@@ -860,6 +860,42 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             chunk(f, st, "Discord", super::discord::detail(st), None, Act::Toggle(What::Widget(i)), &mut |f| f.add(22.0, super::discord::counted));
             for (glyph, off, label, act) in super::discord::voice(st).into_iter().flatten() {
                 chunk(f, st, label, String::new(), Some(label.into()), act, &mut |f| f.add(18.0, |ui, r| super::discord::sign(ui, glyph, off, r, 15.0, if off { c.bad } else { c.text })));
+            }
+            return f.gap(EDGE);
+        }
+        Island::Vpn if !st.nord.nord.installed => return,
+        Island::Vpn => {
+            use smooth_platform::nordvpn::{self, State as NordConn};
+            let (state, _, code) = super::vpn::effective(st);
+            let col = match state {
+                NordConn::Connected => c.good,
+                NordConn::Connecting => c.accent,
+                NordConn::Disconnected => c.dim,
+            };
+            let fl = if state != NordConn::Disconnected { nordvpn::flag(&code) } else { String::new() };
+            let tip = format!("NordVPN · {}", super::vpn::detail(st));
+            f.gap(EDGE);
+            chunk(f, st, "NordVPN", super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
+                f.add(18.0, |ui, r| ui.p.icon(g::SHIELD, r, 15.0, col));
+                if !f.down {
+                    if !fl.is_empty() {
+                        f.step(4.0);
+                        f.add(18.0, |ui, r| ui.p.emoji(&fl, r, 13.5, c.text));
+                    }
+                    let tag = match state {
+                        NordConn::Connected if !code.is_empty() => code.as_str(),
+                        NordConn::Connecting if !code.is_empty() => code.as_str(),
+                        NordConn::Connecting => "…",
+                        _ => "VPN",
+                    };
+                    f.step(4.0);
+                    f.text(tag, 12.5, 600, if state == NordConn::Disconnected { c.dim } else { c.text });
+                }
+            });
+            if let Some(ui) = &mut f.ui {
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.alt = Act::Open(What::Menu(Menu::Vpn));
+                }
             }
             return f.gap(EDGE);
         }
@@ -2445,8 +2481,10 @@ mod tests {
         st.battery = Some(smooth_platform::power::Battery { percent: 100, charging: false, plugged: true, saver: false, minutes: None });
         st.track = Some(crate::state::tests::track("player", true));
         assert_eq!(size(&st, &sh, ctx, Island::Discord).0, 0.0, "it is not running");
+        assert_eq!(size(&st, &sh, ctx, Island::Vpn).0, 0.0, "it is not installed");
         let l = &mut st.discord.look;
         (l.there, l.muted, l.deaf) = (true, Some(true), Some(false));
+        st.nord.nord.installed = true;
         for edge in [Edge::Left, Edge::Right] {
             st.cfg.bar.edge = edge;
             st.keys = None;

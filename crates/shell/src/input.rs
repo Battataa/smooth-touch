@@ -1731,6 +1731,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
+            What::Widget(smooth_core::config::Island::Vpn) => Some(Field::Vpn),
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }
@@ -1887,6 +1888,7 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::Emoji => self.find_emojis(),
+            Field::Vpn => self.dirty |= topic::NET | topic::VIEW,
             Field::AccentHex => {
                 let t = self.st.draft(f).to_string();
                 if let Some(col) = smooth_core::color::Color::parse(&t) {

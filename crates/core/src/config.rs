@@ -292,6 +292,8 @@ pub enum Island {
     Steam,
     /// Its voice buttons, chats and servers.
     Discord,
+    /// NordVPN live tunnel status and one-click country switcher.
+    Vpn,
     #[serde(skip)]
     Utility,
 }
@@ -317,6 +319,7 @@ impl Island {
         Island::Custom,
         Island::Steam,
         Island::Discord,
+        Island::Vpn,
     ];
     /// Those that measure the computer.
     pub fn measures(self) -> bool {

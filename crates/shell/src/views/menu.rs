@@ -284,6 +284,25 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v.extend(windows.map(|(to, name)| i(if s.emoji_window == to { g::CHECK } else { NONE }, name, Act::Set(std::rc::Rc::new(move |c| c.search.emoji_window = to)))));
             v
         }
+        Menu::Vpn => {
+            use smooth_platform::nordvpn::State as NordConn;
+            let (state, active, _) = super::vpn::effective(st);
+            let mut v = vec![];
+            if state == NordConn::Disconnected {
+                v.push(i(g::SHIELD, tr("Connect"), Act::NordQuick));
+            } else {
+                v.push(bad(g::CLOSE, tr("Disconnect"), Act::NordDisconnect));
+            }
+            if !st.nord.nord.recent.is_empty() {
+                v.push(None);
+                for c in &st.nord.nord.recent {
+                    let on = state == NordConn::Connected && active.eq_ignore_ascii_case(&c.name);
+                    v.push(i(if on { g::CHECK } else { g::GLOBE }, &c.name, Act::NordCountry(c.name.clone())));
+                }
+            }
+            v.extend([None, i(g::WINDOW, "Open NordVPN", Act::NordOpen)]);
+            v
+        }
         Menu::Screens => {
             let now = st.only().map(|d| &d.key);
             let line = |key: Option<&String>, label: &str| i(if now == key { g::CHECK } else { NONE }, label, Act::Only(key.cloned()));
