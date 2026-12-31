@@ -773,6 +773,76 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.PopAxisAlignedClip() }
         }
     }
+    /// Clips drawing to an anti-aliased rounded rectangle; pair with `pop_layer` when it returns `true`.
+    pub fn push_round_clip(&self, a: Rect, radius: f32) -> bool {
+        let a = self.at(a);
+        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        let Ok(geo) = (unsafe { self.gfx.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }) }) else {
+            return false;
+        };
+        let Ok(mask) = geo.cast::<ID2D1Geometry>() else { return false };
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: r(a),
+            geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.dc.PushLayer(&params, None);
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+        }
+        true
+    }
+    /// Feathers alpha smoothly along the edges of `bounds` using GPU opacity masks; pair with `pop_layers`.
+    pub fn push_edge_fade(&self, bounds: Rect, left: f32, top: f32, right: f32, bottom: f32) -> u32 {
+        let a = self.at(bounds);
+        let mut pushed = 0u32;
+        let clear = Color::WHITE.alpha(0.0);
+        let solid = Color::WHITE;
+        let push_mask = |stops: &[(f32, Color)], p0: (f32, f32), p1: (f32, f32)| -> bool {
+            let Some(grad) = self.gradient(stops, p0, p1) else { return false };
+            let Ok(brush) = grad.cast::<ID2D1Brush>() else { return false };
+            let mut params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r(a),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(brush)),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            unsafe {
+                self.dc.PushLayer(&params, None);
+                std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+            }
+            true
+        };
+        if (left > 0.0 || right > 0.0) && a.w > 1.0 {
+            let l = (left / a.w).clamp(0.0, 0.45);
+            let r_stop = (1.0 - right / a.w).clamp(0.55, 1.0);
+            let stops = [(0.0, if left > 0.0 { clear } else { solid }), (l, solid), (r_stop, solid), (1.0, if right > 0.0 { clear } else { solid })];
+            if push_mask(&stops, (a.x, a.y), (a.right(), a.y)) {
+                pushed += 1;
+            }
+        }
+        if (top > 0.0 || bottom > 0.0) && a.h > 1.0 {
+            let t = (top / a.h).clamp(0.0, 0.45);
+            let b_stop = (1.0 - bottom / a.h).clamp(0.55, 1.0);
+            let stops = [(0.0, if top > 0.0 { clear } else { solid }), (t, solid), (b_stop, solid), (1.0, if bottom > 0.0 { clear } else { solid })];
+            if push_mask(&stops, (a.x, a.y), (a.x, a.bottom())) {
+                pushed += 1;
+            }
+        }
+        pushed
+    }
+    pub fn pop_layers(&self, n: u32) {
+        for _ in 0..n {
+            unsafe { self.dc.PopLayer() }
+        }
+    }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };

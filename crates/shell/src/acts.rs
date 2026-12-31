@@ -1128,6 +1128,7 @@ impl App {
                     });
                     return;
                 }
+                self.st.nord.proxy_open = false;
                 let now = Instant::now();
                 let target = self.st.nord.nord.recent.first().map(|c| c.name.clone()).unwrap_or_default();
                 let origin = crate::views::vpn::current_coords(&self.st);
@@ -1147,6 +1148,7 @@ impl App {
             Act::NordCountry(country) => self.nord_connect(country, false),
             Act::NordPin(country) => self.nord_connect(country, true),
             Act::NordRegion(region) => {
+                self.st.nord.proxy_open = false;
                 self.st.nord.fly_to(region, Instant::now());
                 self.dirty |= topic::NET | topic::VIEW;
             }
@@ -1156,6 +1158,52 @@ impl App {
                 self.st.nord.arc_origin = None;
                 crate::jobs::nord(&self.link, Some(prov));
                 self.dirty |= topic::NET | topic::VIEW;
+            }
+            Act::NordProxyPanel(open) => {
+                self.st.nord.proxy_open = open;
+                if open {
+                    self.st.drafts.insert(Field::ProxyServer, TextBox::new(&self.st.nord.nord.proxy.server));
+                    let byp = if self.st.nord.nord.proxy.bypass.is_empty() { smooth_platform::nordvpn::DEFAULT_PROXY_BYPASS } else { &self.st.nord.nord.proxy.bypass };
+                    self.st.drafts.insert(Field::ProxyBypass, TextBox::new(byp));
+                    self.set_field(Some(Field::ProxyServer));
+                } else {
+                    self.set_field(Some(Field::Vpn));
+                }
+                self.dirty |= topic::NET | topic::EDIT | topic::VIEW;
+            }
+            Act::NordProxyToggle => {
+                let want = !self.st.nord.nord.proxy.enabled;
+                let draft_srv = self.st.draft(Field::ProxyServer).trim().to_string();
+                let server = if !draft_srv.is_empty() { draft_srv } else { self.st.nord.nord.proxy.server.clone() };
+                if want && server.is_empty() {
+                    self.act(Act::NordProxyPanel(true), at);
+                    return;
+                }
+                let draft_byp = self.st.draft(Field::ProxyBypass).trim().to_string();
+                let bypass = if !draft_byp.is_empty() { draft_byp } else { self.st.nord.nord.proxy.bypass.clone() };
+                let pref = self.st.nord.preferred;
+                self.st.nord.nord.proxy.enabled = want;
+                self.dirty |= topic::NET;
+                let link = self.link.clone();
+                util::thread("nordvpn-cmd", move || {
+                    let _ = smooth_platform::nordvpn::set_proxy(want, &server, &bypass);
+                    link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read_preferred(pref)));
+                });
+            }
+            Act::NordProxyApply => {
+                let server = self.st.draft(Field::ProxyServer).trim().to_string();
+                let bypass = self.st.draft(Field::ProxyBypass).trim().to_string();
+                let enable = !server.is_empty();
+                let pref = self.st.nord.preferred;
+                self.st.nord.nord.proxy.enabled = enable;
+                self.st.nord.nord.proxy.server = smooth_platform::nordvpn::parse_proxy_input(&server);
+                self.st.nord.nord.proxy.bypass = if bypass.is_empty() { smooth_platform::nordvpn::DEFAULT_PROXY_BYPASS.into() } else { bypass.clone() };
+                self.dirty |= topic::NET | topic::EDIT;
+                let link = self.link.clone();
+                util::thread("nordvpn-cmd", move || {
+                    let _ = smooth_platform::nordvpn::set_proxy(enable, &server, &bypass);
+                    link.send(crate::jobs::Msg::Nord(smooth_platform::nordvpn::read_preferred(pref)));
+                });
             }
             Act::NordDisconnect => {
                 let prov = self.st.nord.nord.provider;
@@ -1525,6 +1573,7 @@ impl App {
                     self.act(Act::NordCountry(country), self.keyboard());
                 }
             }
+            Field::ProxyServer | Field::ProxyBypass => self.act(Act::NordProxyApply, self.keyboard()),
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
@@ -1718,6 +1767,7 @@ impl App {
             });
             return;
         }
+        self.st.nord.proxy_open = false;
         let now = Instant::now();
         let origin = crate::views::vpn::current_coords(&self.st);
         if let Some(c) = smooth_platform::nordvpn::find_country(&country) {

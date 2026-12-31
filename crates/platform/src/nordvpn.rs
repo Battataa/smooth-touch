@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
+use windows::core::{w, PCWSTR};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,6 +72,15 @@ pub enum State {
     Connected,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proxy {
+    pub enabled: bool,
+    pub server: String,
+    pub bypass: String,
+}
+
+pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nord {
     pub installed: bool,
@@ -89,6 +101,8 @@ pub struct Nord {
     pub recent: Vec<Country>,
     /// Provider-specific server countries (e.g. Tailscale exit nodes); empty falls back to `countries()`.
     pub countries: Vec<Country>,
+    /// Native Windows HKCU system proxy settings (HTTP/HTTPS/SOCKS).
+    pub proxy: Proxy,
 }
 
 impl Nord {
@@ -882,6 +896,118 @@ fn read_proton(adapters: &[ActiveTunnel], out: &mut Nord) {
 }
 
 // ---------------------------------------------------------------------------
+// Native Windows System Proxy (HKCU Internet Settings + WinINet live refresh)
+// ---------------------------------------------------------------------------
+
+/// Normalizes user-entered proxy URLs into Windows WinINet `ProxyServer` syntax.
+pub fn parse_proxy_input(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let low = s.to_ascii_lowercase();
+    for p in ["socks5h://", "socks5://", "socks4://", "socks://"] {
+        if low.starts_with(p) {
+            let rest = s[p.len()..].trim().trim_end_matches('/');
+            return if rest.is_empty() { String::new() } else { format!("socks={rest}") };
+        }
+    }
+    for p in ["https://", "http://"] {
+        if low.starts_with(p) {
+            return s[p.len()..].trim().trim_end_matches('/').to_string();
+        }
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+fn reg_read_string(key: HKEY, name: PCWSTR) -> String {
+    unsafe {
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        if RegQueryValueExW(key, name, None, Some(&mut ty), None, Some(&mut size)).is_err() || size < 2 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        if RegQueryValueExW(key, name, None, Some(&mut ty), Some(buf.as_mut_ptr().cast()), Some(&mut size)).is_err() {
+            return String::new();
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+}
+
+fn reg_read_dword(key: HKEY, name: PCWSTR) -> u32 {
+    unsafe {
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut val = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        if RegQueryValueExW(key, name, None, Some(&mut ty), Some((&mut val as *mut u32).cast()), Some(&mut size)).is_ok() {
+            val
+        } else {
+            0
+        }
+    }
+}
+
+fn reg_write_string(key: HKEY, name: PCWSTR, value: &str) -> bool {
+    let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
+    unsafe { RegSetValueExW(key, name, Some(0), REG_SZ, Some(bytes)).is_ok() }
+}
+
+fn notify_wininet_proxy_change() {
+    type InternetSetOptionFn = unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut std::ffi::c_void, u32) -> i32;
+    unsafe {
+        if let Ok(module) = LoadLibraryW(w!("wininet.dll")) {
+            if let Some(proc) = GetProcAddress(module, windows::core::s!("InternetSetOptionW")) {
+                let set_opt: InternetSetOptionFn = std::mem::transmute(proc);
+                // INTERNET_OPTION_SETTINGS_CHANGED (39) + INTERNET_OPTION_REFRESH (37)
+                let _ = set_opt(std::ptr::null_mut(), 39, std::ptr::null_mut(), 0);
+                let _ = set_opt(std::ptr::null_mut(), 37, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+}
+
+pub fn read_proxy() -> Proxy {
+    const SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, SUBKEY, Some(0), KEY_READ, &mut key).is_err() {
+            return Proxy::default();
+        }
+        let enabled = reg_read_dword(key, w!("ProxyEnable")) != 0;
+        let server = reg_read_string(key, w!("ProxyServer"));
+        let bypass = reg_read_string(key, w!("ProxyOverride"));
+        let _ = RegCloseKey(key);
+        Proxy { enabled, server, bypass }
+    }
+}
+
+pub fn set_proxy(enabled: bool, server: &str, bypass: &str) -> bool {
+    const SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let clean = parse_proxy_input(server);
+    let enable_val: u32 = u32::from(enabled && !clean.is_empty());
+    let bypass_val = if bypass.trim().is_empty() { DEFAULT_PROXY_BYPASS } else { bypass.trim() };
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, SUBKEY, Some(0), KEY_SET_VALUE, &mut key).is_err() {
+            return false;
+        }
+        let mut ok = RegSetValueExW(key, w!("ProxyEnable"), Some(0), REG_DWORD, Some(&enable_val.to_le_bytes())).is_ok();
+        if !clean.is_empty() || !enabled {
+            ok &= reg_write_string(key, w!("ProxyServer"), &clean);
+        }
+        ok &= reg_write_string(key, w!("ProxyOverride"), bypass_val);
+        let _ = RegCloseKey(key);
+        if ok {
+            notify_wininet_proxy_change();
+        }
+        ok
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unified multi-VPN reader & controller
 // ---------------------------------------------------------------------------
 
@@ -893,6 +1019,7 @@ pub fn read() -> Nord {
 pub fn read_preferred(preferred: Option<Provider>) -> Nord {
     let mut providers = installed_providers();
     let adapters = scan_adapters();
+    let proxy = read_proxy();
 
     // Ensure any active adapter's provider is represented in the detected provider list.
     for t in &adapters {
@@ -902,14 +1029,28 @@ pub fn read_preferred(preferred: Option<Provider>) -> Nord {
     }
 
     if providers.is_empty() {
-        return Nord::default();
+        return Nord {
+            installed: proxy.enabled || !proxy.server.is_empty(),
+            provider: Provider::None,
+            provider_label: if proxy.enabled { "Proxy".into() } else { "VPN".into() },
+            proxy,
+            ..Default::default()
+        };
     }
 
     let chosen = preferred.filter(|p| providers.contains(p)).or_else(|| adapters.first().map(|t| t.provider)).unwrap_or(providers[0]);
 
     let brand = adapters.iter().find(|t| t.provider == chosen).map(|t| t.brand).unwrap_or_else(|| chosen.label());
-    let mut out =
-        Nord { installed: true, provider: chosen, provider_label: brand.to_string(), providers, can_toggle: chosen.can_toggle(), can_pick_country: chosen.can_pick_country(), ..Default::default() };
+    let mut out = Nord {
+        installed: true,
+        provider: chosen,
+        provider_label: brand.to_string(),
+        providers,
+        can_toggle: chosen.can_toggle(),
+        can_pick_country: chosen.can_pick_country(),
+        proxy,
+        ..Default::default()
+    };
 
     match chosen {
         Provider::NordVpn => read_nord(&adapters, &mut out),
@@ -1046,5 +1187,15 @@ mod tests {
         let ts = r#"{"ExitNodeStatus":{"ID":"n1","Online":true,"TailscaleIPs":["100.64.0.1/32"]},"Peer":{"k":{"ID":"n1","HostName":"jp-tyo","ExitNodeOption":true,"TailscaleIPs":["100.64.0.1"],"Location":{"Country":"Japan","CountryCode":"JP","City":"Tokyo"}}}}"#;
         let (st, co, code, ci, ip, list) = parse_tailscale_status(ts);
         assert_eq!((st, co.as_str(), code.as_str(), ci.as_str(), ip.as_str(), list.len()), (State::Connected, "Japan", "JP", "Tokyo", "100.64.0.1", 1));
+    }
+
+    #[test]
+    fn normalizes_proxy_urls_for_wininet() {
+        assert_eq!(parse_proxy_input("http://127.0.0.1:7890/"), "127.0.0.1:7890");
+        assert_eq!(parse_proxy_input("https://proxy.corp:8080"), "proxy.corp:8080");
+        assert_eq!(parse_proxy_input("socks5://127.0.0.1:1080"), "socks=127.0.0.1:1080");
+        assert_eq!(parse_proxy_input("socks=127.0.0.1:1080"), "socks=127.0.0.1:1080");
+        assert_eq!(parse_proxy_input(" 127.0.0.1:8080 "), "127.0.0.1:8080");
+        assert_eq!(parse_proxy_input(""), "");
     }
 }

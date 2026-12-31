@@ -310,10 +310,12 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                     v.push(i(if on { g::CHECK } else { NONE }, p.label(), Act::NordProvider(p)));
                 }
             }
-            if !v.is_empty() {
-                v.push(None);
+            v.push(None);
+            let proxy_on = st.nord.nord.proxy.enabled;
+            v.push(i(if proxy_on { g::CHECK } else { g::GLOBE }, "System proxy", Act::NordProxyToggle));
+            if st.nord.nord.provider != smooth_platform::nordvpn::Provider::None {
+                v.push(i(g::WINDOW, &format!("Open {prov_name}"), Act::NordOpen));
             }
-            v.push(i(g::WINDOW, &format!("Open {prov_name}"), Act::NordOpen));
             v
         }
         Menu::Screens => {

@@ -3864,7 +3864,15 @@ impl App {
             }
             What::Widget(Island::Vpn) => {
                 self.st.drafts.insert(Field::Vpn, TextBox::default());
-                self.set_field(Some(Field::Vpn));
+                self.st.nord.proxy_open = self.st.nord.nord.provider == os::nordvpn::Provider::None;
+                if self.st.nord.proxy_open {
+                    self.st.drafts.insert(Field::ProxyServer, TextBox::new(&self.st.nord.nord.proxy.server));
+                    let byp = if self.st.nord.nord.proxy.bypass.is_empty() { os::nordvpn::DEFAULT_PROXY_BYPASS } else { &self.st.nord.nord.proxy.bypass };
+                    self.st.drafts.insert(Field::ProxyBypass, TextBox::new(byp));
+                    self.set_field(Some(Field::ProxyServer));
+                } else {
+                    self.set_field(Some(Field::Vpn));
+                }
                 if self.st.nord.nord.state == os::nordvpn::State::Connected {
                     let now = Instant::now();
                     if self.st.nord.region.is_some() && (self.st.nord.nord.lat.abs() > 0.01 || self.st.nord.nord.lon.abs() > 0.01) {

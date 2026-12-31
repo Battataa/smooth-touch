@@ -887,7 +887,7 @@ impl App {
                         self.grab = Grab::Keyboard { gx: x - surface.rect.x, gy: y - surface.rect.y, sx: x, sy: y, active: false };
                         return;
                     }
-                    if surface.what == What::Widget(Island::Vpn) && x >= surface.rect.x + crate::views::vpn::SIDE_W {
+                    if !self.st.nord.proxy_open && surface.what == What::Widget(Island::Vpn) && x >= surface.rect.x + crate::views::vpn::SIDE_W {
                         if !self.touch.dispatch {
                             win::capture(Some(h));
                         }
@@ -1661,12 +1661,14 @@ impl App {
             }
             return;
         }
-        if let Some(surface) = self.screens[n].surface(slot).filter(|s| s.what == What::Widget(Island::Vpn) && x >= s.rect.x + crate::views::vpn::SIDE_W) {
-            let area = crate::views::vpn::proj_rect(surface.rect);
-            let factor = 0.9985_f32.powf(turn.delta as f32);
-            self.st.nord.zoom(factor, x, y, area, Instant::now());
-            self.dirty |= topic::NET;
-            return;
+        if !self.st.nord.proxy_open {
+            if let Some(surface) = self.screens[n].surface(slot).filter(|s| s.what == What::Widget(Island::Vpn) && x >= s.rect.x + crate::views::vpn::SIDE_W) {
+                let area = crate::views::vpn::proj_rect(surface.rect);
+                let factor = 0.9985_f32.powf(turn.delta as f32);
+                self.st.nord.zoom(factor, x, y, area, Instant::now());
+                self.dirty |= topic::NET;
+                return;
+            }
         }
         let leaves = self.screens[n].surface(slot).filter(|s| s.page.out.leaves.zip(s.local(x, y)).is_some_and(|(r, (x, y))| r.contains(x, y)));
         if let Some(whole) = leaves.map(|s| s.what == What::Calendar || self.st.month) {
@@ -1777,7 +1779,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
-            What::Widget(smooth_core::config::Island::Vpn) => Some(Field::Vpn),
+            What::Widget(smooth_core::config::Island::Vpn) => Some(if self.st.nord.proxy_open { Field::ProxyServer } else { Field::Vpn }),
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }

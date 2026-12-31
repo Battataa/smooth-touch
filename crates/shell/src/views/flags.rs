@@ -168,8 +168,42 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
     let c = ui.c;
     let up = code.to_ascii_uppercase();
 
-    ui.p.clip(r);
+    let rounded = ui.p.push_round_clip(r, 2.5);
+    if !rounded {
+        ui.p.clip(r);
+    }
     let drawn = {
+        let star5 = |cx: f32, cy: f32, outer: f32, col: u32| {
+            let inner = outer * 0.40;
+            let mut pts = [(0.0f32, 0.0f32); 10];
+            for (i, p) in pts.iter_mut().enumerate() {
+                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::PI / 5.0);
+                let rad = if i % 2 == 0 { outer } else { inner };
+                *p = (cx + rad * ang.cos(), cy + rad * ang.sin());
+            }
+            ui.p.fill_poly(&pts, rgb(col));
+        };
+        let pentagram = |cx: f32, cy: f32, rad: f32, width: f32, col: u32| {
+            let mut v = [(0.0f32, 0.0f32); 5];
+            for (i, p) in v.iter_mut().enumerate() {
+                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::TAU / 5.0);
+                *p = (cx + rad * ang.cos(), cy + rad * ang.sin());
+            }
+            let path = [v[0], v[2], v[4], v[1], v[3], v[0]];
+            ui.p.polyline(&path, width, rgb(col), true);
+        };
+        let star6 = |cx: f32, cy: f32, rad: f32, width: f32, col: u32| {
+            let tri = |rot: f32| {
+                let mut v = [(0.0f32, 0.0f32); 3];
+                for (i, p) in v.iter_mut().enumerate() {
+                    let ang = rot + i as f32 * (std::f32::consts::TAU / 3.0);
+                    *p = (cx + rad * ang.cos(), cy + rad * ang.sin());
+                }
+                ui.p.polyline(&v, width, rgb(col), true);
+            };
+            tri(-std::f32::consts::FRAC_PI_2);
+            tri(std::f32::consts::FRAC_PI_2);
+        };
         let vtri = |a: u32, b: u32, d: u32| {
             let w = r.w / 3.0;
             ui.p.fill(rect(r.x, r.y, w + 0.6, r.h), 0.0, rgb(a));
@@ -203,12 +237,14 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
         };
         let union_jack = |u: Rect| {
             ui.p.fill(u, 0.0, rgb(0x012169));
-            ui.p.polyline(&[(u.x, u.y), (u.right(), u.bottom())], 1.6, Color::WHITE, false);
-            ui.p.polyline(&[(u.right(), u.y), (u.x, u.bottom())], 1.6, Color::WHITE, false);
-            ui.p.fill(rect(u.cx() - 1.5, u.y, 3.0, u.h), 0.0, Color::WHITE);
-            ui.p.fill(rect(u.x, u.cy() - 1.5, u.w, 3.0), 0.0, Color::WHITE);
-            ui.p.fill(rect(u.cx() - 0.85, u.y, 1.7, u.h), 0.0, rgb(0xC8102E));
-            ui.p.fill(rect(u.x, u.cy() - 0.85, u.w, 1.7), 0.0, rgb(0xC8102E));
+            ui.p.polyline(&[(u.x, u.y), (u.right(), u.bottom())], 2.2, Color::WHITE, false);
+            ui.p.polyline(&[(u.right(), u.y), (u.x, u.bottom())], 2.2, Color::WHITE, false);
+            ui.p.polyline(&[(u.x, u.y), (u.right(), u.bottom())], 0.9, rgb(0xC8102E), false);
+            ui.p.polyline(&[(u.right(), u.y), (u.x, u.bottom())], 0.9, rgb(0xC8102E), false);
+            ui.p.fill(rect(u.cx() - 1.8, u.y, 3.6, u.h), 0.0, Color::WHITE);
+            ui.p.fill(rect(u.x, u.cy() - 1.8, u.w, 3.6), 0.0, Color::WHITE);
+            ui.p.fill(rect(u.cx() - 1.0, u.y, 2.0, u.h), 0.0, rgb(0xC8102E));
+            ui.p.fill(rect(u.x, u.cy() - 1.0, u.w, 2.0), 0.0, rgb(0xC8102E));
         };
         let canton_uj = |bg: u32| {
             ui.p.fill(r, 0.0, rgb(bg));
@@ -217,9 +253,24 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
         let hoist_tri = |col: u32, tip: f32| {
             ui.p.fill_poly(&[(r.x, r.y), (r.x + r.w * tip, r.cy()), (r.x, r.bottom())], rgb(col));
         };
-        let crescent = |cx: f32, cy: f32, rad: f32, col: u32, bg: u32| {
-            ui.p.circle(cx, cy, rad, rgb(col));
-            ui.p.circle(cx + rad * 0.34, cy, rad * 0.78, rgb(bg));
+        let crescent = |cx: f32, cy: f32, rad: f32, col: u32, _bg: u32| {
+            // True geometric crescent polygon (works cleanly over split/multicolor backgrounds too).
+            let mut pts = Vec::with_capacity(26);
+            let a0 = 0.55f32;
+            let a1 = std::f32::consts::TAU - 0.55f32;
+            for i in 0..=12 {
+                let a = a0 + (a1 - a0) * (i as f32 / 12.0);
+                pts.push((cx + rad * a.cos(), cy + rad * a.sin()));
+            }
+            let ix = cx + rad * 0.34;
+            let ir = rad * 0.78;
+            let b0 = 0.70f32;
+            let b1 = std::f32::consts::TAU - 0.70f32;
+            for i in (0..=10).rev() {
+                let a = b0 + (b1 - b0) * (i as f32 / 10.0);
+                pts.push((ix + ir * a.cos(), cy + ir * a.sin()));
+            }
+            ui.p.fill_poly(&pts, rgb(col));
         };
 
         match up.as_str() {
@@ -293,13 +344,31 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "SN" => {
                 vtri(0x00853F, 0xFDEF42, 0xE31B23);
-                ui.p.circle(r.cx(), r.cy(), 1.8, rgb(0x00853F));
+                star5(r.cx(), r.cy(), 2.3, 0x00853F);
                 true
             }
             "CA" => {
                 ui.p.fill(r, 0.0, rgb(0xD80621));
                 ui.p.fill(rect(r.x + r.w * 0.25, r.y, r.w * 0.50, r.h), 0.0, rgb(0xF7F7F7));
-                ui.p.fill_poly(&[(r.cx(), r.y + 3.0), (r.cx() + 2.8, r.cy() + 1.0), (r.cx(), r.bottom() - 3.0), (r.cx() - 2.8, r.cy() + 1.0)], rgb(0xD80621));
+                let (cx, cy) = (r.cx(), r.cy());
+                ui.p.fill_poly(
+                    &[
+                        (cx, cy - 4.0),
+                        (cx + 1.0, cy - 1.6),
+                        (cx + 3.4, cy - 2.0),
+                        (cx + 2.3, cy + 0.3),
+                        (cx + 3.1, cy + 1.2),
+                        (cx + 0.6, cy + 1.5),
+                        (cx + 0.4, cy + 3.8),
+                        (cx - 0.4, cy + 3.8),
+                        (cx - 0.6, cy + 1.5),
+                        (cx - 3.1, cy + 1.2),
+                        (cx - 2.3, cy + 0.3),
+                        (cx - 3.4, cy - 2.0),
+                        (cx - 1.0, cy - 1.6),
+                    ],
+                    rgb(0xD80621),
+                );
                 true
             }
 
@@ -373,7 +442,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "GH" => {
                 htri(0xCE1126, 0xFCD116, 0x006B3F);
-                ui.p.circle(r.cx(), r.cy(), 1.7, rgb(0x181818));
+                star5(r.cx(), r.cy(), 2.2, 0x181818);
                 true
             }
             "HN" => {
@@ -391,7 +460,8 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "IN" => {
                 htri(0xFF9933, 0xF7F7F7, 0x138808);
-                ui.p.circle(r.cx(), r.cy(), 1.7, rgb(0x000080));
+                ui.p.ring(r.cx(), r.cy(), 1.8, 0.7, 1.0, rgb(0x000080), Color::BLACK.alpha(0.0));
+                ui.p.circle(r.cx(), r.cy(), 0.5, rgb(0x000080));
                 true
             }
             "IQ" => {
@@ -401,7 +471,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "MM" => {
                 htri(0xFECB00, 0x34B233, 0xEA2839);
-                ui.p.circle(r.cx(), r.cy(), 2.5, Color::WHITE);
+                star5(r.cx(), r.cy(), 3.4, 0xFFFFFF);
                 true
             }
             "MW" => {
@@ -577,9 +647,9 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "IL" => {
                 ui.p.fill(r, 0.0, rgb(0xF7F7F7));
-                ui.p.fill(rect(r.x, r.y + 1.5, r.w, 2.0), 0.0, rgb(0x0038B8));
-                ui.p.fill(rect(r.x, r.bottom() - 3.5, r.w, 2.0), 0.0, rgb(0x0038B8));
-                ui.p.fill_poly(&[(r.cx(), r.cy() - 2.6), (r.cx() + 2.4, r.cy() + 1.8), (r.cx() - 2.4, r.cy() + 1.8)], rgb(0x0038B8));
+                ui.p.fill(rect(r.x, r.y + 1.4, r.w, 1.8), 0.0, rgb(0x0038B8));
+                ui.p.fill(rect(r.x, r.bottom() - 3.2, r.w, 1.8), 0.0, rgb(0x0038B8));
+                star6(r.cx(), r.cy(), 2.9, 0.85, 0x0038B8);
                 true
             }
 
@@ -608,7 +678,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "BF" => {
                 hbi(0xEF2B2D, 0x009E49);
-                ui.p.circle(r.cx(), r.cy(), 1.9, rgb(0xFCD116));
+                star5(r.cx(), r.cy(), 2.4, 0xFCD116);
                 true
             }
             "LI" => {
@@ -624,7 +694,8 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "DZ" => {
                 vbi(0x006233, 0xF7F7F7);
-                crescent(r.cx() - 0.3, r.cy(), 3.0, 0xD21034, 0xF7F7F7);
+                crescent(r.cx() - 0.3, r.cy(), 3.2, 0xD21034, 0xF7F7F7);
+                star5(r.cx() + 1.6, r.cy(), 1.55, 0xD21034);
                 true
             }
             "MT" => {
@@ -641,7 +712,8 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             "PK" => {
                 ui.p.fill(r, 0.0, rgb(0x01411C));
                 ui.p.fill(rect(r.x, r.y, r.w * 0.28, r.h), 0.0, rgb(0xF7F7F7));
-                crescent(r.x + r.w * 0.62, r.cy(), 3.0, 0xFFFFFF, 0x01411C);
+                crescent(r.x + r.w * 0.60, r.cy(), 3.1, 0xFFFFFF, 0x01411C);
+                star5(r.x + r.w * 0.74, r.cy() - 1.1, 1.5, 0xFFFFFF);
                 true
             }
             "BH" => {
@@ -760,28 +832,38 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             // Cantons & Stripes
             "US" => {
                 ui.p.fill(r, 0.0, rgb(0xF7F7F7));
+                let sh = r.h / 7.0;
                 for i in 0..4 {
-                    ui.p.fill(rect(r.x, r.y + i as f32 * (r.h / 3.5), r.w, 2.0), 0.0, rgb(0xB22234));
+                    ui.p.fill(rect(r.x, r.y + (i * 2) as f32 * sh, r.w, sh + 0.2), 0.0, rgb(0xB22234));
                 }
-                ui.p.fill(rect(r.x, r.y, r.w * 0.46, r.h * 0.55), 0.0, rgb(0x3C3B6E));
+                let can = rect(r.x, r.y, r.w * 0.45, sh * 4.0);
+                ui.p.fill(can, 0.0, rgb(0x3C3B6E));
+                for row in 0..3 {
+                    for col in 0..3 {
+                        ui.p.circle(can.x + 1.8 + col as f32 * 2.7, can.y + 1.6 + row as f32 * 2.2, 0.55, Color::WHITE);
+                    }
+                }
                 true
             }
             "LR" => {
                 ui.p.fill(r, 0.0, rgb(0xF7F7F7));
+                let sh = r.h / 7.0;
                 for i in 0..4 {
-                    ui.p.fill(rect(r.x, r.y + i as f32 * (r.h / 3.5), r.w, 2.0), 0.0, rgb(0xBF0A30));
+                    ui.p.fill(rect(r.x, r.y + (i * 2) as f32 * sh, r.w, sh + 0.2), 0.0, rgb(0xBF0A30));
                 }
-                ui.p.fill(rect(r.x, r.y, r.w * 0.42, r.h * 0.55), 0.0, rgb(0x002868));
-                ui.p.circle(r.x + r.w * 0.21, r.y + r.h * 0.28, 1.7, Color::WHITE);
+                ui.p.fill(rect(r.x, r.y, r.w * 0.42, sh * 4.0), 0.0, rgb(0x002868));
+                star5(r.x + r.w * 0.21, r.y + sh * 2.0, 2.2, 0xFFFFFF);
                 true
             }
             "MY" => {
                 ui.p.fill(r, 0.0, rgb(0xF7F7F7));
+                let sh = r.h / 7.0;
                 for i in 0..4 {
-                    ui.p.fill(rect(r.x, r.y + i as f32 * (r.h / 3.5), r.w, 2.0), 0.0, rgb(0xCC0001));
+                    ui.p.fill(rect(r.x, r.y + (i * 2) as f32 * sh, r.w, sh + 0.2), 0.0, rgb(0xCC0001));
                 }
-                ui.p.fill(rect(r.x, r.y, r.w * 0.48, r.h * 0.56), 0.0, rgb(0x010066));
-                crescent(r.x + 4.4, r.y + 3.8, 2.0, 0xFFCC00, 0x010066);
+                ui.p.fill(rect(r.x, r.y, r.w * 0.48, sh * 4.0), 0.0, rgb(0x010066));
+                crescent(r.x + 4.1, r.y + 3.9, 2.2, 0xFFCC00, 0x010066);
+                star5(r.x + 6.7, r.y + 3.9, 1.4, 0xFFCC00);
                 true
             }
             "UY" => {
@@ -807,7 +889,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             "CL" => {
                 hbi(0xF7F7F7, 0xD52B1E);
                 ui.p.fill(rect(r.x, r.y, r.w * 0.36, r.h * 0.52), 0.0, rgb(0x0039A6));
-                ui.p.circle(r.x + r.w * 0.18, r.y + r.h * 0.26, 1.5, Color::WHITE);
+                star5(r.x + r.w * 0.18, r.y + r.h * 0.26, 2.1, 0xFFFFFF);
                 true
             }
             "TW" => {
@@ -875,7 +957,7 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
                 ui.p.fill(rect(r.x, r.y + r.h * 0.22, r.w, r.h * 0.19), 0.0, Color::WHITE);
                 ui.p.fill(rect(r.x, r.y + r.h * 0.60, r.w, r.h * 0.19), 0.0, Color::WHITE);
                 hoist_tri(0x0050F0, 0.46);
-                ui.p.circle(r.x + 3.4, r.cy(), 1.4, Color::WHITE);
+                star5(r.x + 3.3, r.cy(), 1.9, 0xFFFFFF);
                 true
             }
             "KM" => {
@@ -994,26 +1076,38 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "KR" => {
                 ui.p.fill(r, 0.0, rgb(0xF7F7F7));
-                ui.p.circle(r.cx(), r.cy(), 3.5, rgb(0xCD2E3A));
-                ui.p.fill(rect(r.cx() - 3.3, r.cy(), 6.6, 3.3), 1.5, rgb(0x0047A0));
+                ui.p.circle(r.cx(), r.cy(), 3.4, rgb(0xCD2E3A));
+                ui.p.fill(rect(r.cx() - 3.4, r.cy(), 6.8, 3.4), 1.8, rgb(0x0047A0));
+                ui.p.circle(r.cx() - 1.5, r.cy(), 1.6, rgb(0xCD2E3A));
+                ui.p.circle(r.cx() + 1.5, r.cy(), 1.6, rgb(0x0047A0));
+                for (x0, y0, x1, y1) in [
+                    (r.x + 2.4, r.y + 4.2, r.x + 5.0, r.y + 2.0),
+                    (r.right() - 5.0, r.y + 2.0, r.right() - 2.4, r.y + 4.2),
+                    (r.x + 2.4, r.bottom() - 4.2, r.x + 5.0, r.bottom() - 2.0),
+                    (r.right() - 5.0, r.bottom() - 2.0, r.right() - 2.4, r.bottom() - 4.2),
+                ] {
+                    ui.p.polyline(&[(x0, y0), (x1, y1)], 1.1, rgb(0x181818), false);
+                }
                 true
             }
             "BR" => {
                 ui.p.fill(r, 0.0, rgb(0x009C3B));
-                ui.p.fill_poly(&[(r.cx(), r.y + 1.8), (r.right() - 2.2, r.cy()), (r.cx(), r.bottom() - 1.8), (r.x + 2.2, r.cy())], rgb(0xFFDF00));
-                ui.p.circle(r.cx(), r.cy(), 2.5, rgb(0x002776));
+                ui.p.fill_poly(&[(r.cx(), r.y + 1.6), (r.right() - 2.0, r.cy()), (r.cx(), r.bottom() - 1.6), (r.x + 2.0, r.cy())], rgb(0xFFDF00));
+                ui.p.circle(r.cx(), r.cy(), 2.7, rgb(0x002776));
+                ui.p.polyline(&[(r.cx() - 2.4, r.cy() - 0.5), (r.cx(), r.cy() - 0.2), (r.cx() + 2.4, r.cy() + 0.6)], 0.9, Color::WHITE, false);
                 true
             }
             "TR" => {
                 ui.p.fill(r, 0.0, rgb(0xE30A17));
-                crescent(r.cx() - 1.2, r.cy(), 3.3, 0xFFFFFF, 0xE30A17);
-                ui.p.circle(r.cx() + 2.8, r.cy(), 1.1, Color::WHITE);
+                crescent(r.cx() - 1.4, r.cy(), 3.3, 0xFFFFFF, 0xE30A17);
+                star5(r.cx() + 2.7, r.cy(), 1.6, 0xFFFFFF);
                 true
             }
             "TN" => {
                 ui.p.fill(r, 0.0, rgb(0xE70013));
-                ui.p.circle(r.cx(), r.cy(), 3.8, Color::WHITE);
-                crescent(r.cx() - 0.3, r.cy(), 2.3, 0xE70013, 0xFFFFFF);
+                ui.p.circle(r.cx(), r.cy(), 3.9, Color::WHITE);
+                crescent(r.cx() - 0.4, r.cy(), 2.4, 0xE70013, 0xFFFFFF);
+                star5(r.cx() + 1.3, r.cy(), 1.25, 0xE70013);
                 true
             }
             "MV" => {
@@ -1024,29 +1118,46 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             }
             "MA" => {
                 ui.p.fill(r, 0.0, rgb(0xC1272D));
-                ui.p.ring(r.cx(), r.cy(), 2.6, 1.1, 1.0, rgb(0x006233), Color::BLACK.alpha(0.0));
+                pentagram(r.cx(), r.cy(), 3.6, 1.05, 0x006233);
                 true
             }
             "VN" => {
                 ui.p.fill(r, 0.0, rgb(0xDA251D));
-                ui.p.circle(r.cx(), r.cy(), 3.0, rgb(0xFFFF00));
+                star5(r.cx(), r.cy(), 3.6, 0xFFFF00);
                 true
             }
             "CN" => {
                 ui.p.fill(r, 0.0, rgb(0xDE2910));
-                ui.p.circle(r.x + 4.4, r.y + 4.2, 2.0, rgb(0xFFDE00));
-                ui.p.circle(r.x + 8.0, r.y + 2.6, 0.75, rgb(0xFFDE00));
-                ui.p.circle(r.x + 8.4, r.y + 5.2, 0.75, rgb(0xFFDE00));
+                star5(r.x + 4.4, r.y + 4.3, 2.3, 0xFFDE00);
+                for (sx, sy) in [(7.8, 2.2), (8.9, 3.6), (8.8, 5.4), (7.6, 6.6)] {
+                    star5(r.x + sx, r.y + sy, 0.85, 0xFFDE00);
+                }
                 true
             }
             "SO" => {
                 ui.p.fill(r, 0.0, rgb(0x4189DD));
-                ui.p.circle(r.cx(), r.cy(), 2.6, Color::WHITE);
+                star5(r.cx(), r.cy(), 3.4, 0xFFFFFF);
                 true
             }
             "AL" => {
                 ui.p.fill(r, 0.0, rgb(0xE41E20));
-                ui.p.fill_poly(&[(r.cx(), r.y + 3.0), (r.cx() + 3.4, r.cy()), (r.cx(), r.bottom() - 3.0), (r.cx() - 3.4, r.cy())], rgb(0x141414));
+                let (cx, cy) = (r.cx(), r.cy());
+                ui.p.fill_poly(
+                    &[
+                        (cx - 1.2, cy - 3.6),
+                        (cx - 0.3, cy - 2.2),
+                        (cx + 0.3, cy - 2.2),
+                        (cx + 1.2, cy - 3.6),
+                        (cx + 4.2, cy - 1.2),
+                        (cx + 2.6, cy + 1.2),
+                        (cx + 1.4, cy + 3.6),
+                        (cx, cy + 2.0),
+                        (cx - 1.4, cy + 3.6),
+                        (cx - 2.6, cy + 1.2),
+                        (cx - 4.2, cy - 1.2),
+                    ],
+                    rgb(0x141414),
+                );
                 true
             }
             "ME" => {
@@ -1119,7 +1230,11 @@ pub fn draw(ui: &mut Ui, box_r: Rect, code: &str) {
             _ => false,
         }
     };
-    ui.p.unclip();
+    if rounded {
+        ui.p.pop_layers(1);
+    } else {
+        ui.p.unclip();
+    }
 
     if drawn {
         ui.p.stroke(r, 2.5, 0.5, if c.dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.10) });

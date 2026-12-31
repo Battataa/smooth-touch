@@ -868,7 +868,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             use smooth_platform::nordvpn::State as NordConn;
             let (state, _, code) = super::vpn::effective(st);
             let prov = st.nord.nord.provider_name();
-            let tip = format!("{prov} · {}", super::vpn::detail(st));
+            let tip = if state == NordConn::Disconnected && st.nord.nord.proxy.enabled { format!("Proxy · {}", st.nord.nord.proxy.server) } else { format!("{prov} · {}", super::vpn::detail(st)) };
             f.gap(EDGE);
             chunk(f, st, prov, super::vpn::detail(st), Some(tip), Act::Toggle(What::Widget(Island::Vpn)), &mut |f| {
                 f.add(24.0, |ui, r| {
@@ -881,8 +881,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         ui.p.circle(dx, dy, 3.6, halo);
                         ui.p.circle(dx, dy, 2.3, dot_col);
                     } else {
-                        let col = if state == NordConn::Connecting { ui.c.accent } else { ui.c.dim };
+                        let col = if state == NordConn::Connecting || st.nord.nord.proxy.enabled { ui.c.accent } else { ui.c.dim };
                         super::vpn::draw_vpn_mark(ui, r, col);
+                        if st.nord.nord.proxy.enabled {
+                            ui.p.circle(r.cx() + 6.5, r.cy() + 5.5, 2.3, ui.c.accent);
+                        }
                     }
                 });
             });

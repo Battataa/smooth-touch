@@ -316,6 +316,8 @@ pub struct NordState {
     pub pulse_since: Option<Instant>,
     /// Ensures one crisp final `t = 1.0` repaint after an animation finishes.
     pub settling: bool,
+    /// Whether the inline Windows System Proxy settings overlay is open inside the VPN panel.
+    pub proxy_open: bool,
 }
 
 impl Default for NordState {
@@ -334,6 +336,7 @@ impl Default for NordState {
             arc_origin: None,
             pulse_since: None,
             settling: false,
+            proxy_open: false,
         }
     }
 }
@@ -450,6 +453,10 @@ pub enum Field {
     Emoji,
     /// Country search inside the NordVPN island panel.
     Vpn,
+    /// Windows system proxy server (`host:port` or `socks5://host:port`).
+    ProxyServer,
+    /// Windows system proxy bypass list (`localhost;127.*;<local>`).
+    ProxyBypass,
     /// Message composer for the attached T3 Code taskbar drawer.
     T3Chat,
     /// The search in the settings.
@@ -609,6 +616,9 @@ pub enum Act {
     NordDisconnect,
     NordRegion(smooth_core::world_map::Region),
     NordProvider(smooth_platform::nordvpn::Provider),
+    NordProxyPanel(bool),
+    NordProxyToggle,
+    NordProxyApply,
     NordOpen,
     TodoDone(usize),
     TodoDelete(usize),

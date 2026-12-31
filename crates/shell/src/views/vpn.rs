@@ -191,9 +191,10 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
     let (st, c) = (ui.st, ui.c);
     let ease = ease_out_cubic(pulse);
 
-    let map_clip = rect(right.x, right.y + 8.0, (right.w - 8.0).max(40.0), (right.h - 16.0).max(80.0));
+    let map_clip = right;
     let proj_rect = rect(right.x + 12.0, right.y + 68.0, (right.w - 26.0).max(40.0), (right.h - 162.0).max(80.0));
     ui.p.clip(map_clip);
+    let fade_layers = ui.p.push_edge_fade(map_clip, 38.0, 28.0, 26.0, 32.0);
 
     let land_fill = if c.dark { Color::WHITE.alpha(0.085) } else { Color::BLACK.alpha(0.075) };
     let coast_stroke = if c.dark { Color::WHITE.alpha(0.24) } else { Color::BLACK.alpha(0.20) };
@@ -382,6 +383,7 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
         }
     }
 
+    ui.p.pop_layers(fade_layers);
     ui.p.unclip();
 }
 
@@ -400,7 +402,9 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     let mut hq = hero.inset(12.0, 7.0);
 
     let prov_name = st.nord.nord.provider_name();
-    let (btn_label, btn_kind, btn_act) = if !st.nord.nord.can_toggle {
+    let (btn_label, btn_kind, btn_act) = if st.nord.nord.provider == nordvpn::Provider::None {
+        (loc("Proxy", "Proxy"), Kind::Normal, Act::NordProxyPanel(!st.nord.proxy_open))
+    } else if !st.nord.nord.can_toggle {
         (tr("Open"), Kind::Normal, Act::NordOpen)
     } else {
         match state {
@@ -439,25 +443,40 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     ui.text(&title_str, rect(hq.x, hq.y + 1.0, hq.w, 18.0), 13.0, 600, c.text);
     ui.text(&sub_str, rect(hq.x, hq.y + 19.0, hq.w, 14.5), 11.0, 400, if state == NordConn::Connected { c.good } else { c.dim });
 
-    // Floating borderless Region Zoom switcher cleanly positioned above the bottom status pill.
-    let seg_w = 388.0f32.min(right.w - 24.0);
-    let seg_r = rect(right.right() - seg_w - 14.0, right.bottom() - 88.0, seg_w, 28.0);
-    let seg_bg = if c.dark { rgb(0x14161D).alpha(0.50) } else { Color::WHITE.alpha(0.60) };
-    ui.p.fill(seg_r, 14.0, seg_bg);
-    let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == Some(r), Act::NordRegion(r))).collect();
-    ui.segments(seg_r, &segs);
+    // Floating borderless Region Zoom switcher (hidden while Proxy settings sheet is open).
+    if !st.nord.proxy_open {
+        let seg_w = 388.0f32.min(right.w - 24.0);
+        let seg_r = rect(right.right() - seg_w - 14.0, right.bottom() - 88.0, seg_w, 28.0);
+        let seg_bg = if c.dark { rgb(0x14161D).alpha(0.50) } else { Color::WHITE.alpha(0.60) };
+        ui.p.fill(seg_r, 14.0, seg_bg);
+        let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == Some(r), Act::NordRegion(r))).collect();
+        ui.segments(seg_r, &segs);
+    } else {
+        draw_proxy_sheet(ui, right);
+    }
 
-    // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Open VPN app).
+    // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Proxy · Open VPN app).
     let foot = rect(right.x + 10.0, right.bottom() - 50.0, right.w - 24.0, 36.0);
     glass_capsule(ui, foot, 12.0, None);
     let mut fq = foot.inset(12.0, 0.0);
-    let open_tip = format!("{} {prov_name}", loc("Open", "Ouvrir"));
-    ui.icon_button(fq.cut_right(28.0).center(26.0, 26.0), g::WINDOW, &open_tip, Act::NordOpen);
-    fq.cut_right(6.0);
+    if st.nord.nord.provider != nordvpn::Provider::None {
+        let open_tip = format!("{} {prov_name}", loc("Open", "Ouvrir"));
+        ui.icon_button(fq.cut_right(28.0).center(26.0, 26.0), g::WINDOW, &open_tip, Act::NordOpen);
+        fq.cut_right(6.0);
+    }
+
+    let proxy_on = st.nord.nord.proxy.enabled;
+    let proxy_btn = fq.cut_right(62.0).center(62.0, 24.0);
+    let proxy_bg = if proxy_on || st.nord.proxy_open { c.accent.alpha(if c.dark { 0.24 } else { 0.18 }) } else { c.well };
+    ui.p.fill(proxy_btn, 12.0, proxy_bg);
+    ui.spot(proxy_btn, "Proxy", 12.0, Act::NordProxyPanel(!st.nord.proxy_open));
+    ui.center("Proxy", proxy_btn, 11.5, 600, if proxy_on || st.nord.proxy_open { c.accent } else { c.dim });
+    fq.cut_right(8.0);
 
     let dot_col = match state {
         NordConn::Connected => c.good,
         NordConn::Connecting => c.accent,
+        NordConn::Disconnected if proxy_on => c.accent,
         NordConn::Disconnected => c.bad.alpha(0.85),
     };
     let dot_box = fq.cut_left(14.0);
@@ -467,10 +486,23 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     let status_txt = match state {
         NordConn::Connected => loc("Protected", "Protégé"),
         NordConn::Connecting => loc("Connecting…", "Connexion…"),
+        NordConn::Disconnected if proxy_on => "Proxy",
         NordConn::Disconnected => loc("Unprotected", "Sans protection"),
     };
     let sw = ui.p.measure(status_txt, 11.5, 600).ceil() + 6.0;
-    ui.text(status_txt, fq.cut_left(sw), 11.5, 600, if state == NordConn::Connected { c.good } else { c.text });
+    ui.text(
+        status_txt,
+        fq.cut_left(sw),
+        11.5,
+        600,
+        if state == NordConn::Connected {
+            c.good
+        } else if proxy_on {
+            c.accent
+        } else {
+            c.text
+        },
+    );
     fq.cut_left(8.0);
 
     let meta = match state {
@@ -485,6 +517,9 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
             if !n.protocol.is_empty() {
                 parts.push(n.protocol.clone());
             }
+            if proxy_on {
+                parts.push("Proxy".into());
+            }
             if parts.is_empty() {
                 loc("Encrypted tunnel", "Tunnel chiffré").into()
             } else {
@@ -492,19 +527,67 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
             }
         }
         NordConn::Connecting => loc("Handshake in progress", "Connexion en cours").into(),
+        NordConn::Disconnected if proxy_on => st.nord.nord.proxy.server.clone(),
         NordConn::Disconnected if st.nord.nord.can_pick_country => loc("Click a pin or choose a country", "Clique un point ou choisis un pays").into(),
-        NordConn::Disconnected => format!("{} {prov_name}", loc("Connect via", "Connecter via")),
+        NordConn::Disconnected if st.nord.nord.provider != nordvpn::Provider::None => format!("{} {prov_name}", loc("Connect via", "Connecter via")),
+        NordConn::Disconnected => loc("Configure system proxy", "Configurer le proxy système").into(),
     };
     ui.text(&meta, fq, 11.5, 400, c.dim);
+}
+
+fn draw_proxy_sheet(ui: &mut Ui, right: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let sheet = rect(right.x + 10.0, right.y + 72.0, right.w - 24.0, (right.h - 132.0).max(200.0));
+    let bg = if c.dark { rgb(0x14161D).alpha(0.84) } else { Color::WHITE.alpha(0.86) };
+    ui.p.fill(sheet, 16.0, bg);
+    let mut a = sheet.inset(16.0, 14.0);
+
+    let mut head = a.cut_top(28.0);
+    let back_lbl = loc("← Map", "← Carte");
+    let bw = (ui.p.measure(back_lbl, 12.0, 600).ceil() + 20.0).max(74.0);
+    ui.button(head.cut_right(bw).center(bw, 26.0), None, back_lbl, Kind::Normal, Act::NordProxyPanel(false));
+    ui.text(loc("System Proxy", "Proxy système"), head, 14.5, 600, c.text);
+    a.cut_top(10.0);
+
+    let tog_r = a.cut_top(42.0);
+    ui.p.fill(tog_r, 12.0, c.well);
+    let tq = tog_r.inset(12.0, 0.0);
+    let on = st.nord.nord.proxy.enabled;
+    ui.toggle(tog_r, 12.0, 12.0, on, loc("Enable system proxy", "Activer le proxy système"), Act::NordProxyToggle);
+    ui.text(loc("Enable system proxy", "Activer le proxy système"), rect(tq.x, tq.y + 4.0, tq.w - 52.0, 18.0), 12.5, 600, c.text);
+    let sub = if on {
+        loc("Active for Windows apps & browsers", "Actif pour les apps et navigateurs Windows")
+    } else {
+        loc("HTTP, HTTPS or SOCKS5 (Clash, v2ray, corporate…)", "HTTP, HTTPS ou SOCKS5 (Clash, v2ray, entreprise…)")
+    };
+    ui.text(sub, rect(tq.x, tq.y + 22.0, tq.w - 52.0, 14.0), 11.0, 400, if on { c.good } else { c.dim });
+    a.cut_top(12.0);
+
+    ui.text(loc("Proxy address", "Adresse du proxy"), a.cut_top(18.0), 11.5, 600, c.dim);
+    a.cut_top(4.0);
+    let srv_r = a.cut_top(34.0);
+    ui.field(srv_r, Field::ProxyServer, "127.0.0.1:7890  ·  socks5://127.0.0.1:1080", Some(g::GLOBE), 12.5);
+    a.cut_top(10.0);
+
+    ui.text(loc("Bypass addresses", "Adresses ignorées"), a.cut_top(18.0), 11.5, 600, c.dim);
+    a.cut_top(4.0);
+    let byp_r = a.cut_top(34.0);
+    ui.field(byp_r, Field::ProxyBypass, "localhost;127.*;<local>", None, 12.5);
+    a.cut_top(14.0);
+
+    let mut foot = a.cut_top(32.0);
+    let apply_lbl = loc("Apply", "Appliquer");
+    let aw = (ui.p.measure(apply_lbl, 12.5, 600).ceil() + 28.0).max(96.0);
+    ui.button(foot.cut_left(aw), None, apply_lbl, Kind::Primary, Act::NordProxyApply);
+    foot.cut_left(8.0);
+    let win_lbl = loc("Windows settings", "Paramètres Windows");
+    let ww = (ui.p.measure(win_lbl, 12.0, 500).ceil() + 24.0).max(128.0);
+    ui.button(foot.cut_left(ww), None, win_lbl, Kind::Normal, Act::Url("ms-settings:network-proxy".into()));
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let full = ui.p.area();
-
-    if !st.nord.nord.installed {
-        return ui.empty(full, g::SHIELD, loc("No VPN detected", "Aucun VPN détecté"), "");
-    }
 
     let (state, active_country, active_code) = effective(st);
     let now = Instant::now();
