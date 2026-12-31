@@ -480,6 +480,8 @@ pub struct General {
 pub struct Switcher {
     pub place: SwitcherAt,
     pub look: SwitcherLook,
+    /// Only the windows, without the glass they lie on.
+    pub bare: bool,
     /// Pointing at a window does not choose it.
     pub by_click: bool,
     /// Leave out the windows on other screens.

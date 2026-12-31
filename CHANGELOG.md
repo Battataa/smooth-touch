@@ -9,6 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
 - **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
+- **Alt+Tab without its background**: turn off "Background of Alt+Tab", under Settings → Alt+Tab, and only the windows are shown. Works with the grid and the cards.
 
 ### Fixed
 

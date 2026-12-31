@@ -340,8 +340,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.pointed = st.switch.get(st.selected).copied();
             What::Switcher
         }
-        "switcher-cards" => {
+        "switcher-bare" => {
+            st.cfg.switcher.bare = true;
+            What::Switcher
+        }
+        "switcher-cards" | "switcher-cards-bare" => {
             st.cfg.switcher.look = smooth_core::config::SwitcherLook::Cards;
+            st.cfg.switcher.bare = name.ends_with("bare");
             What::Switcher
         }
         "t3-chat" | "t3-new" | "t3-none" => {
@@ -1104,7 +1109,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                if *x != What::Switcher || !views::switcher::bare(st) {
+                    glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                }
                 let Some(island) = row else {
                     view(p, st, ctx, x, r, scroll);
                     if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {

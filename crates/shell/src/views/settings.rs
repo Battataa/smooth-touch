@@ -482,6 +482,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.peek",
             "switcher.place",
             "switcher.look",
+            "switcher.bare",
             "switcher.by_click",
             "switcher.this_screen",
             "bar.swell",
@@ -1052,6 +1053,7 @@ fn switcher(l: &mut List) {
     }
     l.section("Alt+Tab");
     l.pick(tr("Look of Alt+Tab"), "", picks!(cfg.switcher.look, switcher.look; tr("Grid") => SwitcherLook::Grid, tr("3D cards") => SwitcherLook::Cards));
+    l.toggle("Background of Alt+Tab", "Off shows only the windows", !cfg.switcher.bare, |c| c.switcher.bare ^= true);
     l.pick(tr("Place on the screen"), "", picks!(cfg.switcher.place, switcher.place; tr("Middle") => SwitcherAt::Middle, tr("At the bar") => SwitcherAt::Bar));
     l.toggle(tr("Only windows of this screen"), tr("The one the pointer is on"), cfg.switcher.this_screen, |c| c.switcher.this_screen ^= true);
     l.toggle(tr("Choose only by click"), tr("Pointing at a window does not select it"), cfg.switcher.by_click, |c| c.switcher.by_click ^= true);

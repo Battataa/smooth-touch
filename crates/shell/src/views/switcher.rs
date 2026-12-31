@@ -39,6 +39,16 @@ fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
 pub fn cards(st: &State) -> bool {
     st.cfg.switcher.look == SwitcherLook::Cards
 }
+/// Whether only the windows are seen, without the glass they lie on. A message needs it.
+pub fn bare(st: &State) -> bool {
+    st.cfg.switcher.bare && !st.switch.is_empty()
+}
+/// What is written needs something under it then.
+fn under(ui: &Ui, r: Rect, radius: f32) {
+    if bare(ui.st) {
+        ui.plate(r, radius, ui.c.solid.alpha(0.88));
+    }
+}
 /// The title under the cards.
 const TITLE: f32 = 40.0;
 /// How large a card is, and how many are seen on each side of the chosen one.
@@ -68,6 +78,7 @@ pub fn draw(ui: &mut Ui) {
     if !st.draft(Field::Filter).is_empty() {
         let mut f = a.cut_top(34.0);
         a.cut_top(6.0);
+        under(ui, f, 12.0);
         ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
         ui.edit(f, Field::Filter, "", 14.0);
     }
@@ -86,6 +97,7 @@ pub fn draw(ui: &mut Ui) {
         let (x, y) = cell(i, st.switch.len(), cols);
         let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
+        under(ui, r, 16.0);
         if on {
             ui.out.ring = Some((r, 16.0));
         }
@@ -156,6 +168,7 @@ fn fanned(ui: &mut Ui, mut a: Rect) {
     let id = st.owner.get(&win.hwnd).cloned().unwrap_or_default();
     let shown = (ui.p.measure(&win.title, 14.0, 600) + 2.0).min(size.0 - 62.0);
     let mut t = foot.center(shown + 62.0, 28.0);
+    under(ui, rect(t.x - 10.0, t.y - 1.0, t.w + 14.0, t.h + 2.0), 15.0);
     ui.picture(&IconRef::App(id), t.cut_left(22.0).center(20.0, 20.0));
     t.cut_left(8.0);
     let close = t.cut_right(26.0).center(24.0, 24.0);
@@ -222,6 +235,14 @@ mod tests {
         assert_eq!(asked, [r"C:\a.png", "a", "b"], "its own one as well, until the chosen one is there");
     }
 
+    #[test]
+    fn a_message_keeps_its_background() {
+        let mut st = state();
+        st.cfg.switcher.bare = true;
+        assert!(!bare(&st), "nothing but a message");
+        drawn(&mut st, &[(1, "a", false)]);
+        assert!(bare(&st));
+    }
     #[test]
     fn cards_keep_the_places_of_all_windows_and_do_not_lie_on_each_other() {
         let mut st = state();

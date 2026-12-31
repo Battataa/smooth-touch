@@ -1202,6 +1202,9 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        if let Some(s) = &self.sheet {
+            note(s.glass.without(s.what == What::Switcher && views::switcher::bare(st)));
+        }
         note(self.sync_notif_island(st, motion, dirty));
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
