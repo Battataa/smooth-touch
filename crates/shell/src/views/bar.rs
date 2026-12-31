@@ -769,7 +769,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Discord if !st.discord.look.there => return,
         Island::Discord => {
             f.gap(EDGE);
-            chunk(f, st, "Discord", super::discord::detail(st), None, Act::Toggle(What::Widget(i)), &mut |f| f.add(20.0, super::discord::mark));
+            chunk(f, st, "Discord", super::discord::detail(st), None, Act::Toggle(What::Widget(i)), &mut |f| f.add(22.0, super::discord::counted));
             for (glyph, off, label, act) in super::discord::voice(st).into_iter().flatten() {
                 chunk(f, st, label, String::new(), Some(label.into()), act, &mut |f| f.add(18.0, |ui, r| super::discord::sign(ui, glyph, off, r, 15.0, if off { c.bad } else { c.text })));
             }

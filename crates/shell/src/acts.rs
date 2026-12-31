@@ -884,6 +884,15 @@ impl App {
                 self.st.discord.look.deaf = Some(on);
                 self.discord(discord::Cmd::Deafen(on));
             }
+            Act::DiscordNote(id) => {
+                self.older(id);
+                self.act(Act::NoteOpen(id), at);
+            }
+            Act::DiscordClear => {
+                let all: Vec<u32> = crate::views::discord::said(&self.st).map(|n| n.id).collect();
+                all.into_iter().for_each(|id| self.dismiss(id));
+                self.dirty |= topic::NOTES | topic::DISCORD;
+            }
             Act::DiscordLeave => self.discord(discord::Cmd::Leave),
             Act::DiscordServer(name) => {
                 self.expect();
@@ -1183,6 +1192,12 @@ impl App {
             self.close(true);
         }
     }
+    /// Only the last message of a chat is shown, so those before it are done with it.
+    pub fn older(&mut self, id: u32) {
+        let Some(n) = self.st.note(id) else { return };
+        let of: Vec<u32> = self.st.notes.iter().filter(|x| x.id != id && x.aumid == n.aumid && x.title == n.title).map(|x| x.id).collect();
+        of.into_iter().for_each(|id| self.dismiss(id));
+    }
     pub fn dismiss(&mut self, id: u32) {
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
@@ -1363,15 +1378,23 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
+                // One at a time, or the second would open its chat under the first.
+                if self.st.discord.sending.is_some() {
+                    return;
+                }
                 let Some(r) = self.st.discord.reply.take() else { return };
                 clear(self);
-                let at = self.keyboard();
-                match r.to {
-                    ReplyTo::Note(id) => self.act(Act::NoteOpen(id), at),
-                    ReplyTo::Chat(path) => self.act(Act::DiscordChat(path), at),
-                }
-                self.close(false);
-                self.discord(discord::Cmd::Write { to: r.name, text });
+                let (path, said) = match &r.to {
+                    ReplyTo::Note(id) => (None, self.st.note(*id).map(|n| n.body.clone()).unwrap_or_default()),
+                    ReplyTo::Chat(path) => (Some(path.clone()), String::new()),
+                };
+                let ours = |h: &isize| self.screens.iter().any(|s| s.input == *h);
+                let back = Some(self.before).filter(|h| *h != 0).or_else(|| Some(wins::foreground()).filter(|h| !ours(h))).unwrap_or(0);
+                let name = r.name.clone();
+                self.st.discord.sending = Some(r);
+                self.set_field(None);
+                self.dirty |= topic::DISCORD | topic::EDIT;
+                self.discord(discord::Cmd::Write(discord::Letter { name, path, said, text, opened: false, back }));
             }
             Field::T3Chat => {
                 if self.st.t3_chat.sending {

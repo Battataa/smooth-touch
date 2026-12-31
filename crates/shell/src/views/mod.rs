@@ -120,7 +120,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
         What::Island(I::Steam) => STEAM | ICONS,
         What::Widget(I::Steam) => STEAM | ICONS | VIEW,
-        What::Island(I::Discord) => DISCORD | ICONS,
+        What::Island(I::Discord) => DISCORD | NOTES | ICONS,
         What::Widget(I::Discord) => DISCORD | NOTES | ICONS | EDIT | VIEW,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,

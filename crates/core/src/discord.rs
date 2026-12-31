@@ -27,6 +27,48 @@ pub struct Look {
     pub chat: Option<Chat>,
 }
 
+/// Whether the user is muted and deafened. Two places tell of it, and each can lag behind: Discord's window says nothing new while
+/// it is minimised, and its file is written a little later. So whoever changed last is believed, and so is what was pressed.
+#[derive(Default)]
+pub struct Voice {
+    now: Option<(bool, bool)>,
+    window: Option<(bool, bool)>,
+    file: Option<(bool, bool)>,
+}
+impl Voice {
+    pub fn now(&self) -> Option<(bool, bool)> {
+        self.now
+    }
+    /// What each says at this moment, if it can be asked.
+    pub fn heard(&mut self, window: Option<(bool, bool)>, file: Option<(bool, bool)>) {
+        if self.now.is_none() {
+            self.now = file.or(window);
+        }
+        for (new, old) in [(window, &mut self.window), (file, &mut self.file)] {
+            if new.is_some() && new != *old {
+                if old.is_some() {
+                    self.now = new;
+                }
+                *old = new;
+            }
+        }
+    }
+    pub fn pressed(&mut self, now: (bool, bool)) {
+        self.now = Some(now);
+    }
+    /// The file has had the time to follow a press by now.
+    pub fn settle(&mut self) {
+        self.now = self.file.or(self.now);
+    }
+}
+/// What Discord has written down: muted, and deafened. Who hears nothing is not heard either.
+pub fn saved(file: &str) -> Option<(bool, bool)> {
+    let all: serde_json::Value = serde_json::from_str(file).ok()?;
+    let v: serde_json::Value = serde_json::from_str(all.get("libdiscord.voice.self_mute_deaf")?.as_str()?).ok()?;
+    let deaf = v.get("deaf")?.as_bool()?;
+    Some((v.get("mute")?.as_bool()? || deaf, deaf))
+}
+
 /// What is said before a name: whether there is something new, and how often the user is mentioned.
 fn news(label: &str) -> (bool, u32, &str) {
     let Some((first, rest)) = label.split_once(", ") else { return (false, 0, label) };
@@ -80,6 +122,18 @@ pub fn goes_to(field: &str, wanted: &str) -> bool {
         Some(inside) => bare(inside) == bare(to) || bare(wanted) == bare(to),
         None => bare(wanted) == bare(to),
     }
+}
+/// Whether a message on the screen, `chat-messages-<channel>-<message>`, is in the chat at that path.
+pub fn is_in(message: &str, path: &str) -> bool {
+    let chat = path.rsplit('/').next().unwrap_or("");
+    let id = message.strip_prefix("chat-messages-").and_then(|r| r.split_once('-'));
+    link(path).is_some() && id.is_some_and(|(c, _)| c == chat)
+}
+/// Whether a message on the screen is the one a notification told of. Both have signs of their own around the words.
+pub fn says(message: &str, note: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let start: String = bare(note).chars().take(60).collect();
+    start.chars().count() >= 2 && bare(message).contains(&start)
 }
 /// The one seen now comes first.
 pub fn remember(all: &mut Vec<Chat>, c: &Chat, most: usize) -> bool {
@@ -137,6 +191,55 @@ mod tests {
         ] {
             assert!(!goes_to(field, wanted), "{field} is not {wanted}");
         }
+    }
+    #[test]
+    fn who_is_muted_is_told_by_whoever_changed_last() {
+        let (on, off) = (Some((true, false)), Some((false, false)));
+        let mut v = Voice::default();
+        v.heard(off, off);
+        assert_eq!(v.now(), off);
+        // Pressed while the window is minimised: it goes on saying the old.
+        v.pressed((true, false));
+        v.heard(off, off);
+        assert_eq!(v.now(), on);
+        v.heard(off, on);
+        v.settle();
+        assert_eq!(v.now(), on);
+        // The window comes back and catches up, and then the user unmutes in Discord itself.
+        v.heard(on, on);
+        assert_eq!(v.now(), on);
+        v.heard(off, on);
+        assert_eq!(v.now(), off, "the window is first");
+        v.heard(off, off);
+        assert_eq!(v.now(), off);
+        // By a shortcut, while the window is minimised.
+        v.heard(off, on);
+        assert_eq!(v.now(), on);
+        // A press that came to nothing.
+        v.pressed((false, false));
+        v.heard(off, on);
+        v.settle();
+        assert_eq!(v.now(), on);
+        let mut old = Voice::default();
+        old.heard(on, None);
+        old.pressed((false, false));
+        old.settle();
+        assert_eq!(old.now(), off, "without a file the press counts");
+    }
+    #[test]
+    fn what_is_written_down_is_read() {
+        let f = |m, d| saved(&format!(r#"{{"x":"1","libdiscord.voice.self_mute_deaf":"{{\"mute\":{m},\"deaf\":{d}}}"}}"#));
+        assert_eq!((f(false, false), f(true, false), f(false, true)), (Some((false, false)), Some((true, false)), Some((true, true))));
+        assert_eq!((saved(""), saved("{}"), saved(r#"{"libdiscord.voice.self_mute_deaf":"{"}"#)), (None, None, None));
+    }
+    #[test]
+    fn the_right_chat_is_known_by_what_is_in_it() {
+        let (id, path) = ("chat-messages-223456789012345678-323456789012345678", "/channels/@me/223456789012345678");
+        assert!(is_in(id, path));
+        assert!(!is_in(id, "/channels/@me/223456789012345679") && !is_in(id, "/channels/@me/323456789012345678"));
+        assert!(!is_in("chat-messages-", path) && !is_in("", path) && !is_in(id, ""));
+        assert!(says("Ann said: are you **there**?, , 9:09 PM", "Are you there?"));
+        assert!(!says("Ann said: hello, , 9:09 PM", "are you there?") && !says("Ann said: hello", "") && !says("Ann", "?!"));
     }
     #[test]
     fn the_newest_chat_is_first_and_there_once() {

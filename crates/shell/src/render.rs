@@ -552,9 +552,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             l.servers =
                 ["Unread messages, Tea and biscuits", "3 mentions, Garden club", "Film night", "Unread messages, Lantern Road", "Chess"].iter().enumerate().map(|(i, s)| server(s, i == 2)).collect();
             st.discord.recent = vec![chat(1, "#evening-chat", "Film night"), chat(2, "@Robin", ""), chat(3, "#seeds", "Garden club")];
-            for (i, (title, body)) in [("Robin", "are you coming online later?"), ("Alex (#seeds, Spring)", "the tomatoes are up")].into_iter().enumerate() {
+            for (i, (title, body)) in [("Robin", "are you coming online later?"), ("Alex (#seeds, Spring)", "the tomatoes are up"), ("Robin", "hello?")].into_iter().enumerate() {
                 let n = os::notify::Note { id: 900 + i as u32, app: "Discord".into(), title: title.into(), body: body.into(), ..st.notes[0].clone() };
                 st.notes.push(n);
+            }
+            for (i, name) in ["Tea and biscuits", "Garden club"].into_iter().enumerate() {
+                let bgra = (0..40 * 40).flat_map(|p| [60 + 90 * i as u8, (p % 40 * 5) as u8, (p / 40 * 5) as u8, 255]).collect();
+                st.discord.pictures.insert(name.into(), Bitmap::new(40, 40, bgra));
             }
             if name == "discord-few" {
                 st.notes.clear();

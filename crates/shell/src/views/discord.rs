@@ -20,15 +20,39 @@ const WRITE: f32 = 62.0;
 pub const RECENT: usize = 5;
 const NOTES: usize = 5;
 
+/// All its notifications.
+pub fn said(st: &State) -> impl Iterator<Item = &Note> {
+    st.notes.iter().filter(|n| n.app == "Discord" || n.aumid.to_ascii_lowercase().contains("discord"))
+}
 /// What Discord has said and nobody has looked at yet, the newest first.
 pub fn notes(st: &State) -> Vec<&Note> {
-    st.notes.iter().filter(|n| n.app == "Discord" || n.aumid.to_ascii_lowercase().contains("discord")).take(NOTES).collect()
+    let mut v: Vec<&Note> = vec![];
+    for n in said(st) {
+        // Of each chat only the last one.
+        if !v.iter().any(|x| x.title == n.title) {
+            v.push(n);
+        }
+    }
+    v.truncate(NOTES);
+    v
 }
 /// Its icon is that of the program.
 pub fn mark(ui: &mut Ui, r: Rect) {
     match ui.st.apps.iter().find(|a| a.name == "Discord").map(|a| a.id.clone()) {
         Some(id) => ui.picture(&IconRef::App(id), r.center(20.0, 20.0)),
         None => ui.p.icon(g::CHAT, r, 16.0, ui.c.dim),
+    }
+}
+/// On the bar, with how many notifications there are.
+pub fn counted(ui: &mut Ui, r: Rect) {
+    mark(ui, r);
+    let n = said(ui.st).count();
+    if n > 0 {
+        let s = if n > 99 { "99+".to_string() } else { n.to_string() };
+        let w = (ui.p.measure(&s, 9.5, 700).ceil() + 7.0).max(14.0);
+        let b = rect(r.cx() + 3.0, r.cy() - 14.0, w, 14.0);
+        ui.p.fill(b, 7.0, ui.c.bad);
+        ui.center(&s, b, 9.5, 700, Color::WHITE);
     }
 }
 /// The two voice buttons: what they show, what they are called, and what a press does.
@@ -53,9 +77,9 @@ pub fn sign(ui: &Ui, glyph: char, off: bool, r: Rect, size: f32, col: Color) {
 /// What the island says, in words.
 pub fn detail(st: &State) -> String {
     let l = &st.discord.look;
-    let mentions: u32 = l.servers.iter().map(|s| s.mentions).sum();
+    let n = said(st).count();
     let mut v: Vec<String> = l.call.iter().cloned().collect();
-    v.extend((mentions > 0).then(|| if mentions == 1 { "1 mention".to_string() } else { format!("{mentions} mentions") }));
+    v.extend((n > 0).then(|| if n == 1 { "1 notification".to_string() } else { format!("{n} notifications") }));
     v.join(", ")
 }
 
@@ -66,7 +90,7 @@ fn list(st: &State) -> f32 {
     part(notes(st).len(), ROW) + part(d.recent.len(), LINE) + part(d.look.servers.len(), LINE)
 }
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let write = if st.discord.reply.is_some() { WRITE + GAP } else { 0.0 };
+    let write = if st.discord.reply.is_some() || st.discord.sending.is_some() { WRITE + GAP } else { 0.0 };
     let list = if st.discord.look.there { list(st).max(LINE) } else { 90.0 };
     (360.0, (PAD * 2.0 + HEAD + GAP + VOICE + GAP + write + list).min(ctx.h - 90.0).min(620.0))
 }
@@ -125,9 +149,13 @@ pub fn draw(ui: &mut Ui) {
         ui.p.fill(send, 18.0, if ready { c.accent } else { c.track });
         ui.p.icon(g::SEND, send, 15.0, if ready { c.on_accent } else { c.faint });
         if ready {
-            let label = "Put it into Discord's message field";
-            ui.spot(send, label, 18.0, Act::Submit(Field::Reply)).tip = Some(label.into());
+            ui.spot(send, "Send", 18.0, Act::Submit(Field::Reply)).tip = Some("Send".into());
         }
+    }
+    if let (Some(to), None) = (&d.sending, &d.reply) {
+        let w = a.cut_bottom(WRITE);
+        a.cut_bottom(GAP);
+        ui.center(&format!("Sending to {}…", to.name), w, 12.5, 600, c.dim);
     }
     ui.out.body = Some((a, list(st)));
 }
@@ -147,10 +175,12 @@ pub fn body(ui: &mut Ui) {
     let d = &st.discord;
     let notes = notes(st);
     if !notes.is_empty() {
+        let clear = rect(a.right() - 58.0, a.y, 58.0, TITLE - 2.0);
         heading(ui, &mut a, "New messages");
+        ui.button(clear, None, "Clear", Kind::Quiet, Act::DiscordClear);
         for n in &notes {
             let mut r = a.cut_top(ROW);
-            ui.spot(r.inset(0.0, 1.0), &format!("{}. {}", n.title, n.body), 12.0, Act::NoteOpen(n.id));
+            ui.spot(r.inset(0.0, 1.0), &format!("{}. {}", n.title, n.body), 12.0, Act::DiscordNote(n.id));
             r.cut_left(6.0);
             ui.sender(n, r.cut_left(32.0).center(30.0, 30.0));
             r.cut_left(10.0);
@@ -185,9 +215,13 @@ pub fn body(ui: &mut Ui) {
             ui.spot(hit, &s.name, 12.0, Act::DiscordServer(s.name.clone()));
             r.cut_left(8.0);
             let b = r.cut_left(26.0).center(24.0, 24.0);
-            ui.plate(b, 8.0, c.track);
-            let first: String = s.name.chars().find(|x| x.is_alphanumeric()).map(|x| x.to_uppercase().collect()).unwrap_or_default();
-            ui.center(&first, b, 12.0, 600, c.dim);
+            if let Some(p) = d.pictures.get(&s.name) {
+                ui.p.image(p, b, 8.0, 1.0);
+            } else {
+                ui.plate(b, 8.0, c.track);
+                let first: String = s.name.chars().find(|x| x.is_alphanumeric()).map(|x| x.to_uppercase().collect()).unwrap_or_default();
+                ui.center(&first, b, 12.0, 600, c.dim);
+            }
             r.cut_left(10.0);
             let mut end = r.cut_right(34.0);
             if s.mentions > 0 {
@@ -204,4 +238,29 @@ pub fn body(ui: &mut Ui) {
 /// Whether the panel is what somebody looks at.
 pub fn open(w: Option<&What>) -> bool {
     w == Some(&What::Widget(Island::Discord))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn each_chat_is_there_once_with_its_last_message() {
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let n = |id, title: &str, app: &str| Note {
+            id,
+            title: title.into(),
+            app: app.into(),
+            aumid: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
+        st.notes = vec![n(4, "Ann", "Discord"), n(3, "Bo", "Discord"), n(2, "Ann", "Discord"), n(1, "Ann", "Mail")];
+        assert_eq!(notes(&st).iter().map(|n| n.id).collect::<Vec<_>>(), [4, 3]);
+        assert_eq!(said(&st).count(), 3, "all are counted");
+    }
 }
