@@ -626,6 +626,11 @@ struct Fanned {
     at: (f32, f32),
     cards: HashMap<isize, Card>,
 }
+impl Fanned {
+    fn sort(&self, now: Instant) -> Result<bool> {
+        self.deck.sort(self.cards.iter().map(|(id, c)| (*id, c)), now)
+    }
+}
 
 impl Page {
     fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
@@ -957,10 +962,10 @@ impl Page {
                 on.cards.insert(c.win, card);
             }
             let card = &on.cards[&c.win];
-            on.deck.raise(card)?;
             card.go(pose(c.away), cx.motion.follow().filter(|_| !(first && new)))?;
             card.mark(c.away == 0, cx.motion.content_in())?;
         }
+        on.sort(Instant::now())?;
         Ok(())
     }
 
@@ -1977,7 +1982,9 @@ impl Surface {
         }
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
-        self.old.iter().map(|o| o.until).chain(self.cut).chain(a).chain(b).min()
+        // Cards that pass each other change their order on the way.
+        let c = self.page.fan.as_ref().filter(|f| f.sort(now).unwrap_or(false)).map(|_| now + Duration::from_millis(4));
+        self.old.iter().map(|o| o.until).chain(self.cut).chain(a).chain(b).chain(c).min()
     }
 }
 

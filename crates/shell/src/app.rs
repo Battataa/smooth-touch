@@ -343,7 +343,6 @@ pub struct App {
     pub turned: i32,
     /// The wheel is moving through the song, which has not been told yet.
     pub seeking: bool,
-    /// The song Spotify was last asked about.
     /// How large everything was when a slider was taken hold of.
     pub grab_scale: f32,
     /// The wheel where a whole swipe is one step.
