@@ -1119,8 +1119,13 @@ impl App {
             Act::Emoji(on) => self.show_emojis(on),
             Act::EmojiGroup(g) => self.emoji_group(g),
             Act::NordQuick => {
+                let now = Instant::now();
                 let target = self.st.nord.nord.recent.first().map(|c| c.name.clone()).unwrap_or_default();
-                self.st.nord.pending = Some((true, target, Instant::now() + Duration::from_secs(12)));
+                if let Some(c) = smooth_platform::nordvpn::find_country(&target) {
+                    self.st.nord.fly_to(smooth_core::world_map::Region::for_coords(c.lat, c.lon), now);
+                }
+                self.st.nord.trigger_pulse(now);
+                self.st.nord.pending = Some((true, target, now + Duration::from_secs(12)));
                 self.dirty |= topic::NET;
                 let link = self.link.clone();
                 util::thread("nordvpn-cmd", move || {
@@ -1130,10 +1135,12 @@ impl App {
                 self.later(crate::app::Tick::Nord, 700);
             }
             Act::NordCountry(country) => {
+                let now = Instant::now();
                 if let Some(c) = smooth_platform::nordvpn::find_country(&country) {
-                    self.st.nord.region = smooth_core::world_map::Region::for_coords(c.lat, c.lon);
+                    self.st.nord.fly_to(smooth_core::world_map::Region::for_coords(c.lat, c.lon), now);
                 }
-                self.st.nord.pending = Some((true, country.clone(), Instant::now() + Duration::from_secs(14)));
+                self.st.nord.trigger_pulse(now);
+                self.st.nord.pending = Some((true, country.clone(), now + Duration::from_secs(14)));
                 self.st.drafts.remove(&Field::Vpn);
                 self.dirty |= topic::NET | topic::EDIT;
                 let link = self.link.clone();
@@ -1144,7 +1151,7 @@ impl App {
                 self.later(crate::app::Tick::Nord, 700);
             }
             Act::NordRegion(region) => {
-                self.st.nord.region = region;
+                self.st.nord.fly_to(region, Instant::now());
                 self.dirty |= topic::NET | topic::VIEW;
             }
             Act::NordDisconnect => {

@@ -296,13 +296,60 @@ pub struct Discord {
     pub pictures: HashMap<String, Rc<Bitmap>>,
 }
 
-#[derive(Default)]
 pub struct NordState {
     pub nord: smooth_platform::nordvpn::Nord,
     /// Optimistic in-flight connect/disconnect `(connecting, target_country, until)`.
     pub pending: Option<(bool, String, Instant)>,
     /// Active region zoom on the Liquid Glass world map.
     pub region: smooth_core::world_map::Region,
+    /// Starting bounds and timestamp for smooth camera pan/zoom transitions.
+    pub cam_from: smooth_core::world_map::Bounds,
+    pub cam_since: Option<Instant>,
+    /// Timestamp for smooth geodesic arc draw, country glow fade-in, and beacon ripple.
+    pub pulse_since: Option<Instant>,
+}
+
+impl Default for NordState {
+    fn default() -> Self {
+        let region = smooth_core::world_map::Region::default();
+        Self { nord: Default::default(), pending: None, region, cam_from: region.bounds(), cam_since: None, pulse_since: None }
+    }
+}
+
+impl NordState {
+    pub const CAM_MS: u64 = 520;
+    pub const PULSE_MS: u64 = 720;
+
+    pub fn current_bounds(&self, now: Instant) -> smooth_core::world_map::Bounds {
+        let to = self.region.bounds();
+        let Some(since) = self.cam_since else { return to };
+        let t = now.saturating_duration_since(since).as_secs_f32() / (Self::CAM_MS as f32 / 1000.0);
+        if t >= 1.0 {
+            to
+        } else {
+            smooth_core::world_map::lerp_bounds(self.cam_from, to, t)
+        }
+    }
+    pub fn fly_to(&mut self, next: smooth_core::world_map::Region, now: Instant) {
+        if self.region == next && self.cam_since.is_none() {
+            return;
+        }
+        self.cam_from = self.current_bounds(now);
+        self.region = next;
+        self.cam_since = Some(now);
+    }
+    pub fn trigger_pulse(&mut self, now: Instant) {
+        self.pulse_since = Some(now);
+    }
+    pub fn pulse_progress(&self, now: Instant) -> f32 {
+        let Some(since) = self.pulse_since else { return 1.0 };
+        (now.saturating_duration_since(since).as_secs_f32() / (Self::PULSE_MS as f32 / 1000.0)).clamp(0.0, 1.0)
+    }
+    pub fn animating(&self, now: Instant) -> bool {
+        let cam = self.cam_since.is_some_and(|s| now.saturating_duration_since(s) < Duration::from_millis(Self::CAM_MS + 24));
+        let pulse = self.pulse_since.is_some_and(|s| now.saturating_duration_since(s) < Duration::from_millis(Self::PULSE_MS + 24));
+        cam || pulse
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

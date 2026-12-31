@@ -1,14 +1,16 @@
-//! The NordVPN island panel: macOS Liquid Glass seamless sheet, topology-exact Natural Earth 50m
-//! vector world map, crisp Direct2D vector country flags, and searchable sidebar.
+//! The NordVPN island panel: borderless macOS Liquid Glass sheet, full-canvas Miller-projected
+//! Natural Earth 50m vector map (uncropped Arctic, zero overlapping borders), smooth 120 Hz camera
+//! pan/zoom, animated geodesic arc + beacon ripple, and crisp Direct2D vector country flags.
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::color::{rgb, Color};
 use smooth_core::i18n::{language_code, tr};
-use smooth_core::world_map::{self, Region, BORDERS, POLYS, VERT_SCALE};
+use smooth_core::world_map::{self, Bounds, Region, BORDERS, POLYS, VERT_SCALE};
 use smooth_core::{rect, Rect};
 use smooth_platform::nordvpn::{self, Country, State as NordConn, POPULAR_CODES};
+use std::time::Instant;
 
-const SIDE_W: f32 = 244.0;
+const SIDE_W: f32 = 236.0;
 const SEARCH_H: f32 = 34.0;
 const QUICK_H: f32 = 36.0;
 const TITLE_H: f32 = 24.0;
@@ -32,11 +34,16 @@ fn loc<'a>(en: &'a str, fr: &'a str) -> &'a str {
     }
 }
 
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// Effective live state, accounting for an in-flight connect/disconnect click before the adapter flips.
 pub fn effective(st: &State) -> (NordConn, String, String) {
     let n = &st.nord.nord;
     if let Some((connecting, target, until)) = &st.nord.pending {
-        if std::time::Instant::now() < *until {
+        if Instant::now() < *until {
             if *connecting {
                 let code = if target.is_empty() { n.code.clone() } else { nordvpn::country_code(target) };
                 return (NordConn::Connecting, target.clone(), code);
@@ -289,13 +296,13 @@ fn draw_flag(ui: &Ui, box_r: Rect, code: &str) {
     }
 }
 
-/// Frosted glass capsule matching macOS Control Center / Apple Maps overlays (high contrast over map shapes).
+/// Frosted glass capsule matching macOS Control Center / Apple Maps overlays.
 fn glass_capsule(ui: &Ui, r: Rect, radius: f32, tint: Option<Color>) {
     let c = ui.c;
-    let bg = if c.dark { rgb(0x181A20).alpha(0.76) } else { Color::WHITE.alpha(0.78) };
+    let bg = if c.dark { rgb(0x171920).alpha(0.76) } else { Color::WHITE.alpha(0.78) };
     ui.p.fill(r, radius, bg);
     if let Some(t) = tint {
-        ui.p.fill(r, radius, t.alpha(if c.dark { 0.10 } else { 0.08 }));
+        ui.p.fill(r, radius, t.alpha(if c.dark { 0.11 } else { 0.08 }));
     }
     let rim = if c.dark { Color::WHITE.alpha(0.14) } else { Color::BLACK.alpha(0.10) };
     ui.p.stroke(r, radius, 0.85, rim);
@@ -369,18 +376,19 @@ fn list_height(items: &[Entry]) -> f32 {
 }
 
 pub fn size(_st: &State, ctx: Ctx) -> (f32, f32) {
-    (768.0f32.min(ctx.w - 28.0), 482.0f32.min(ctx.h - 90.0))
+    (776.0f32.min(ctx.w - 28.0), 488.0f32.min(ctx.h - 90.0))
 }
 
-fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, active_code: &str) {
+/// Draws the borderless animated vector world map cleanly in the right viewport
+/// with zero vertical divider line and zero overlap over the floating country sidebar.
+#[allow(clippy::too_many_arguments)]
+fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &str, active_code: &str, bounds: Bounds, pulse: f32) {
     let (st, c) = (ui.st, ui.c);
-    let region = st.nord.region;
-    let fr = is_fr();
+    let ease = ease_out_cubic(pulse);
 
-    // Inner projection rectangle with generous breathing room below the hero and above the footer,
-    // while clipping to the full edge-to-edge right canvas so coastlines bleed organically like Apple Maps.
-    let proj_rect = rect(map.x + 14.0, map.y + 72.0, map.w - 28.0, (map.h - 134.0).max(80.0));
-    ui.p.clip(map);
+    let map_clip = rect(right.x, right.y + 8.0, (right.w - 8.0).max(40.0), (right.h - 16.0).max(80.0));
+    let proj_rect = rect(right.x + 12.0, right.y + 68.0, (right.w - 26.0).max(40.0), (right.h - 162.0).max(80.0));
+    ui.p.clip(map_clip);
 
     let land_fill = if c.dark { Color::WHITE.alpha(0.085) } else { Color::BLACK.alpha(0.075) };
     let coast_stroke = if c.dark { Color::WHITE.alpha(0.24) } else { Color::BLACK.alpha(0.20) };
@@ -391,7 +399,7 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         NordConn::Disconnected => c.dim,
     };
 
-    // Pass 1: Smooth filled land silhouettes (topology-exact, zero gaps).
+    // Pass 1: Smooth filled land silhouettes (topology-exact, full uncropped Arctic).
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(128);
     let mut active_polys: Vec<Vec<(f32, f32)>> = Vec::new();
     for poly in POLYS {
@@ -402,8 +410,8 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         pts.clear();
         let mut inside = false;
         for &(lon20, lat20) in raw {
-            let p = world_map::project(lat20 as f32 * VERT_SCALE, lon20 as f32 * VERT_SCALE, region, proj_rect);
-            if p.0 >= map.x - 40.0 && p.0 <= map.right() + 40.0 && p.1 >= map.y - 40.0 && p.1 <= map.bottom() + 40.0 {
+            let p = world_map::project_bounds(lat20 as f32 * VERT_SCALE, lon20 as f32 * VERT_SCALE, bounds, proj_rect);
+            if p.0 >= map_clip.x - 40.0 && p.0 <= map_clip.right() + 40.0 && p.1 >= map_clip.y - 40.0 && p.1 <= map_clip.bottom() + 40.0 {
                 inside = true;
             }
             pts.push(p);
@@ -413,14 +421,15 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         }
         let is_active = state != NordConn::Disconnected && !active_code.is_empty() && poly.code.eq_ignore_ascii_case(active_code);
         if is_active {
-            ui.p.fill_poly(&pts, active_tint.alpha(if c.dark { 0.24 } else { 0.20 }));
+            let fill_a = (if c.dark { 0.25 } else { 0.20 }) * (0.35 + 0.65 * ease);
+            ui.p.fill_poly(&pts, active_tint.alpha(fill_a));
             active_polys.push(pts.clone());
         } else {
             ui.p.fill_poly(&pts, land_fill);
         }
     }
 
-    // Pass 2: Deduplicated coastlines & shared borders drawn ONCE (zero double-stacked seams or crossings).
+    // Pass 2: Deduplicated coastlines & shared borders drawn ONCE (zero crossing or double-alpha seams).
     for arc in BORDERS {
         let raw = arc.points();
         if raw.len() < 2 {
@@ -429,8 +438,8 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         pts.clear();
         let mut inside = false;
         for &(lon20, lat20) in raw {
-            let p = world_map::project(lat20 as f32 * VERT_SCALE, lon20 as f32 * VERT_SCALE, region, proj_rect);
-            if p.0 >= map.x - 24.0 && p.0 <= map.right() + 24.0 && p.1 >= map.y - 24.0 && p.1 <= map.bottom() + 24.0 {
+            let p = world_map::project_bounds(lat20 as f32 * VERT_SCALE, lon20 as f32 * VERT_SCALE, bounds, proj_rect);
+            if p.0 >= map_clip.x - 24.0 && p.0 <= map_clip.right() + 24.0 && p.1 >= map_clip.y - 24.0 && p.1 <= map_clip.bottom() + 24.0 {
                 inside = true;
             }
             pts.push(p);
@@ -445,9 +454,9 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         }
     }
 
-    // Pass 3: Luminous contour around the active connected country.
+    // Pass 3: Luminous emerald contour around the active connected country.
     for poly in &active_polys {
-        ui.p.polyline(poly, 1.25, active_tint.alpha(0.85), true);
+        ui.p.polyline(poly, 1.3, active_tint.alpha(0.35 + 0.55 * ease), true);
     }
 
     // Active endpoint position on the current map view.
@@ -457,42 +466,49 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         } else {
             nordvpn::find_country(active_country).map_or((0.0, 0.0), |c| (c.lat, c.lon))
         };
-        (lat.abs() > 0.01 || lon.abs() > 0.01).then(|| world_map::project(lat, lon, region, proj_rect))
+        (lat.abs() > 0.01 || lon.abs() > 0.01).then(|| world_map::project_bounds(lat, lon, bounds, proj_rect))
     } else {
         None
     };
 
-    // Draw the subtle curved geodesic arc ONLY when both origin (France) and endpoint sit inside the map view
-    // so it never slashes awkwardly off-screen across UI chrome.
-    let safe_arc_box = rect(map.x + 12.0, map.y + 68.0, map.w - 24.0, (map.h - 126.0).max(40.0));
+    // Animated geodesic arc from France to target server (only when both endpoints sit in the visible right area).
+    let safe_box = rect(right.x + 8.0, right.y + 66.0, right.w - 16.0, (right.h - 156.0).max(40.0));
     if let Some((tx, ty)) = active_pos {
-        if !active_code.eq_ignore_ascii_case("FR") && safe_arc_box.contains(tx, ty) {
-            let (hx, hy) = world_map::project(48.86, 2.35, region, proj_rect);
-            if safe_arc_box.contains(hx, hy) && (hx - tx).hypot(hy - ty) > 22.0 {
+        if !active_code.eq_ignore_ascii_case("FR") && safe_box.contains(tx, ty) {
+            let (hx, hy) = world_map::project_bounds(48.86, 2.35, bounds, proj_rect);
+            if safe_box.contains(hx, hy) && (hx - tx).hypot(hy - ty) > 22.0 {
                 let mx = (hx + tx) * 0.5;
                 let my = (hy + ty) * 0.5 - ((hx - tx).hypot(hy - ty) * 0.22).clamp(12.0, 48.0);
-                let mut arc = Vec::with_capacity(25);
-                for i in 0..=24 {
-                    let t = i as f32 / 24.0;
+                let total_steps = 28usize;
+                let drawn_steps = ((total_steps as f32 * ease).ceil() as usize).clamp(2, total_steps);
+                let mut arc = Vec::with_capacity(drawn_steps + 1);
+                for i in 0..=drawn_steps {
+                    let t = (i as f32 / total_steps as f32).min(ease.max(0.05));
                     let u = 1.0 - t;
                     arc.push((u * u * hx + 2.0 * u * t * mx + t * t * tx, u * u * hy + 2.0 * u * t * my + t * t * ty));
                 }
-                ui.p.polyline(&arc, 3.0, active_tint.alpha(0.18), false);
-                ui.p.polyline(&arc, 1.3, active_tint.alpha(0.82), false);
+                ui.p.polyline(&arc, 3.2, active_tint.alpha(0.18), false);
+                ui.p.polyline(&arc, 1.35, active_tint.alpha(0.86), false);
+                // Travelling luminous photon dot at the tip while sweeping across the map.
+                if pulse < 0.99 {
+                    if let Some(&(tip_x, tip_y)) = arc.last() {
+                        ui.p.circle(tip_x, tip_y, 6.0, active_tint.alpha(0.30));
+                        ui.p.circle(tip_x, tip_y, 2.6, Color::WHITE);
+                    }
+                }
                 ui.p.circle(hx, hy, 4.0, c.text.alpha(0.16));
-                ui.p.circle(hx, hy, 2.0, c.text.alpha(0.70));
+                ui.p.circle(hx, hy, 2.0, c.text.alpha(0.72));
             }
         }
     }
 
-    // Minimalist clickable country dots — generously spaced so the map stays calm and uncluttered.
-    let pin_zone = rect(map.x + 16.0, map.y + 76.0, map.w - 32.0, (map.h - 144.0).max(40.0));
+    // Minimalist clickable country dots (only in the open right map zone so they never collide with the sidebar).
+    let pin_zone = rect(right.x + 14.0, right.y + 72.0, right.w - 28.0, (right.h - 166.0).max(40.0));
     let mut placed: Vec<(f32, f32)> = Vec::new();
     let all = nordvpn::countries();
     let pin_col = if c.dark { Color::WHITE.alpha(0.58) } else { Color::BLACK.alpha(0.48) };
     let pin_halo = if c.dark { Color::WHITE.alpha(0.11) } else { Color::BLACK.alpha(0.08) };
 
-    // Place priority (recent + popular) pins first so major hubs always appear cleanly.
     let mut ordered: Vec<&Country> = all.iter().collect();
     ordered.sort_by_key(|country| {
         let recent = st.nord.nord.recent.iter().any(|r| r.code.eq_ignore_ascii_case(&country.code));
@@ -514,7 +530,7 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         if is_active {
             continue;
         }
-        let (px, py) = world_map::project(country.lat, country.lon, region, proj_rect);
+        let (px, py) = world_map::project_bounds(country.lat, country.lon, bounds, proj_rect);
         if !pin_zone.contains(px, py) {
             continue;
         }
@@ -534,10 +550,15 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
         ui.p.circle(px, py, 2.2, pin_col);
     }
 
-    // Active connected/connecting beacon + frosted macOS city pill.
+    // Active connected/connecting beacon + expanding sonar ripple + gliding glass city pill.
     if let Some((tx, ty)) = active_pos {
-        if safe_arc_box.contains(tx, ty) {
-            ui.p.circle(tx, ty, 13.0, active_tint.alpha(0.18));
+        if safe_box.contains(tx, ty) {
+            if pulse < 0.99 {
+                let rip_r = 6.0 + 24.0 * ease;
+                let rip_a = 0.55 * (1.0 - pulse);
+                ui.p.ring(tx, ty, rip_r, 1.4, 1.0, active_tint.alpha(rip_a), Color::BLACK.alpha(0.0));
+            }
+            ui.p.circle(tx, ty, 13.0, active_tint.alpha(0.18 * (0.4 + 0.6 * ease)));
             ui.p.circle(tx, ty, 7.2, active_tint.alpha(0.38));
             ui.p.circle(tx, ty, 3.8, active_tint);
             ui.p.circle(tx, ty, 1.7, Color::WHITE);
@@ -545,19 +566,30 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
             let label_txt = if !st.nord.nord.city.is_empty() && state == NordConn::Connected { st.nord.nord.city.clone() } else { active_country.to_string() };
             if !label_txt.is_empty() {
                 let lw = (ui.p.measure(&label_txt, 11.5, 600).ceil() + 20.0).clamp(54.0, 148.0);
-                let lx = (tx + 12.0).min(map.right() - lw - 14.0).max(map.x + 14.0);
-                let ly = (ty - 12.0).clamp(map.y + 74.0, map.bottom() - 96.0);
+                let lx = (tx + 12.0).min(right.right() - lw - 14.0).max(right.x + 10.0);
+                let lift = (1.0 - ease) * 6.0;
+                let ly = (ty - 12.0 + lift).clamp(right.y + 72.0, right.bottom() - 96.0);
                 let pill = rect(lx, ly, lw, 24.0);
                 glass_capsule(ui, pill, 12.0, Some(active_tint));
-                ui.center(&label_txt, pill, 11.5, 600, c.text);
+                ui.center(&label_txt, pill, 11.5, 600, c.text.alpha(0.35 + 0.65 * ease));
             }
         }
     }
 
     ui.p.unclip();
+}
 
-    // Floating macOS Frosted Glass Hero Capsule (top of map, no harsh outer neon box).
-    let hero = rect(map.x + 14.0, map.y + 14.0, map.w - 28.0, 48.0);
+fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &str, active_code: &str) {
+    let (st, c) = (ui.st, ui.c);
+    let fr = is_fr();
+    let active_tint = match state {
+        NordConn::Connected => c.good,
+        NordConn::Connecting => c.accent,
+        NordConn::Disconnected => c.dim,
+    };
+
+    // Floating macOS Frosted Glass Hero Capsule at top-right.
+    let hero = rect(right.x + 10.0, right.y + 14.0, right.w - 24.0, 48.0);
     glass_capsule(ui, hero, 14.0, (state != NordConn::Disconnected).then_some(active_tint));
     let mut hq = hero.inset(12.0, 7.0);
 
@@ -595,15 +627,15 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
     ui.text(&title_str, rect(hq.x, hq.y + 1.0, hq.w, 18.0), 13.0, 600, c.text);
     ui.text(&sub_str, rect(hq.x, hq.y + 19.0, hq.w, 14.5), 11.0, 400, if state == NordConn::Connected { c.good } else { c.dim });
 
-    // Compact frosted Region Switcher resting cleanly above the bottom status pill (right-aligned, never collides with Hero).
-    let seg_w = 304.0f32.min(map.w - 28.0);
-    let seg_r = rect(map.right() - seg_w - 14.0, map.bottom() - 88.0, seg_w, 28.0);
+    // Floating frosted Region Zoom switcher cleanly positioned above the bottom status pill.
+    let seg_w = 304.0f32.min(right.w - 24.0);
+    let seg_r = rect(right.right() - seg_w - 14.0, right.bottom() - 88.0, seg_w, 28.0);
     glass_capsule(ui, seg_r, 14.0, None);
     let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == r, Act::NordRegion(r))).collect();
     ui.segments(seg_r, &segs);
 
     // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Open NordVPN).
-    let foot = rect(map.x + 14.0, map.bottom() - 50.0, map.w - 28.0, 36.0);
+    let foot = rect(right.x + 10.0, right.bottom() - 50.0, right.w - 24.0, 36.0);
     glass_capsule(ui, foot, 12.0, None);
     let mut fq = foot.inset(12.0, 0.0);
     ui.icon_button(fq.cut_right(28.0).center(26.0, 26.0), g::WINDOW, loc("Open NordVPN", "Ouvrir NordVPN"), Act::NordOpen);
@@ -653,20 +685,25 @@ fn draw_map(ui: &mut Ui, map: Rect, state: NordConn, active_country: &str, activ
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area();
+    let full = ui.p.area();
 
     if !st.nord.nord.installed {
-        return ui.empty(a, g::SHIELD, loc("NordVPN is not installed", "NordVPN n'est pas installé"), "");
+        return ui.empty(full, g::SHIELD, loc("NordVPN is not installed", "NordVPN n'est pas installé"), "");
     }
 
     let (state, active_country, active_code) = effective(st);
+    let now = Instant::now();
+    let bounds = st.nord.current_bounds(now);
+    let pulse = st.nord.pulse_progress(now);
 
-    // Seamless edge-to-edge macOS split view: pure Liquid Glass sheet + razor-thin 1px vertical divider.
-    let side_col = a.cut_left(SIDE_W);
-    let div_x = side_col.right();
-    ui.p.fill(rect(div_x, side_col.y + 14.0, 1.0, (side_col.h - 28.0).max(0.0)), 0.0, c.line.alpha(if c.dark { 0.36 } else { 0.28 }));
+    let mut right = full;
+    let side_col = right.cut_left(SIDE_W);
 
-    let mut side = side_col.inset(12.0, 14.0);
+    // 1. Seamless borderless vector map in the open right area (ZERO vertical divider bar).
+    draw_map_layer(ui, right, state, &active_country, &active_code, bounds, pulse);
+
+    // 2. Borderless floating country sidebar on the left.
+    let mut side = side_col.inset(14.0, 14.0);
     let search_r = side.cut_top(SEARCH_H);
     side.cut_top(8.0);
     ui.field(search_r, Field::Vpn, tr("Search"), Some(g::SEARCH), 13.0);
@@ -691,8 +728,8 @@ pub fn draw(ui: &mut Ui) {
         ui.out.body = Some((side, list_height(&items)));
     }
 
-    // Right edge-to-edge Liquid Glass map canvas.
-    draw_map(ui, a, state, &active_country, &active_code);
+    // 3. Floating macOS frosted glass chrome (hero pill, region switcher, status strip).
+    draw_map_chrome(ui, right, state, &active_country, &active_code);
 }
 
 pub fn body(ui: &mut Ui) {
@@ -711,7 +748,7 @@ pub fn body(ui: &mut Ui) {
                 let is_active = state != NordConn::Disconnected && active_country.eq_ignore_ascii_case(&country.name);
                 if is_active {
                     let tint = if state == NordConn::Connected { c.good } else { c.accent };
-                    ui.p.fill(r, 9.0, tint.alpha(0.16));
+                    ui.p.fill(r, 9.0, tint.alpha(0.18));
                 }
                 let act = if is_active && state == NordConn::Connected { Act::NordDisconnect } else { Act::NordCountry(country.name.clone()) };
                 let s = ui.spot(r, &country.name, 9.0, act);

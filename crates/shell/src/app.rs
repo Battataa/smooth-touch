@@ -830,7 +830,11 @@ impl App {
             }
         }
         // One step for each frame of the monitor, however many of them it has.
-        let mut next = (self.keys_slide.is_some() || self.game_pull != 0.0).then(|| now + Duration::from_millis(6));
+        let vpn_anim = self.panel() == Some(&What::Widget(Island::Vpn)) && self.st.nord.animating(now);
+        if vpn_anim {
+            self.dirty |= topic::NET;
+        }
+        let mut next = (self.keys_slide.is_some() || self.game_pull != 0.0 || vpn_anim).then(|| now + Duration::from_millis(6));
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
@@ -2229,7 +2233,15 @@ impl App {
                     }
                 }
                 if st.nord.nord != nord {
+                    let newly_connected = nord.state == os::nordvpn::State::Connected && (st.nord.nord.state != os::nordvpn::State::Connected || st.nord.nord.country != nord.country);
                     st.nord.nord = nord;
+                    if newly_connected {
+                        let now = Instant::now();
+                        if st.nord.nord.lat.abs() > 0.01 || st.nord.nord.lon.abs() > 0.01 {
+                            st.nord.fly_to(smooth_core::world_map::Region::for_coords(st.nord.nord.lat, st.nord.nord.lon), now);
+                        }
+                        st.nord.trigger_pulse(now);
+                    }
                     self.dirty |= topic::NET;
                 }
             }
@@ -3848,6 +3860,13 @@ impl App {
             What::Widget(Island::Vpn) => {
                 self.st.drafts.insert(Field::Vpn, TextBox::default());
                 self.set_field(Some(Field::Vpn));
+                if self.st.nord.nord.state == os::nordvpn::State::Connected {
+                    let now = Instant::now();
+                    if self.st.nord.nord.lat.abs() > 0.01 || self.st.nord.nord.lon.abs() > 0.01 {
+                        self.st.nord.fly_to(smooth_core::world_map::Region::for_coords(self.st.nord.nord.lat, self.st.nord.nord.lon), now);
+                    }
+                    self.st.nord.trigger_pulse(now);
+                }
                 self.later(Tick::Nord, 0);
             }
             What::Widget(Island::Steam) => {
