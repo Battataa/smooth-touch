@@ -45,7 +45,8 @@ pub fn pose(away: isize) -> Pose {
     if n == 0 {
         return Pose { x: 0.0, z: 0.0, turn: 0.0, shade: 0.0, alpha: 1.0 };
     }
-    let (side, more) = (away.signum() as f32, (n - 1) as f32);
+    // One that is not seen waits where the outermost one is: it must not come from beyond the glass.
+    let (side, more) = (away.signum() as f32, (n.min(SIDE) - 1) as f32);
     Pose { x: side * (FIRST + STEP * more), z: -(BACK + DEEPER * more), turn: -side * TURN, shade: SHADE.0 + SHADE.1 * more, alpha: (n <= SIDE) as u8 as f32 }
 }
 
@@ -80,6 +81,6 @@ mod tests {
             assert_eq!((l.x, l.z, l.turn, l.shade), (-r.x, r.z, -r.turn, r.shade));
             assert!(edge(n as usize).0 > edge(n as usize - 1).0, "{n} is not behind the one before");
         }
-        assert_eq!((pose(SIDE as isize).alpha, pose(SIDE as isize + 1).alpha), (1.0, 0.0));
+        assert_eq!(pose(SIDE as isize + 1), Pose { alpha: 0.0, ..pose(SIDE as isize) });
     }
 }

@@ -85,7 +85,7 @@ impl Deck {
         }
     }
     /// The windows and how many places they are to the right of the chosen one. The cards go there; those that come along
-    /// start one place further out.
+    /// or change ends fade where they are, so that none is ever seen further out than the outermost one.
     pub fn show(&mut self, list: &[(isize, isize)], pose: impl Fn(isize) -> Pose, mut make: impl FnMut(isize) -> Result<Card>, on: Option<Spring>, time: Duration) -> Result<()> {
         let now = Instant::now();
         let new = self.cards.is_empty();
@@ -99,7 +99,7 @@ impl Deck {
             if self.cards.get(&win).is_some_and(|c| changes_ends(c.1, away, by)) {
                 let (c, was) = self.cards.remove(&win).unwrap();
                 if let Some(s) = on {
-                    c.go(None, Pose { alpha: 0.0, ..pose(was - by.signum()) }, on)?;
+                    c.go(None, Pose { alpha: 0.0, ..pose(was) }, on)?;
                     c.mark(false, time)?;
                     self.count += 1;
                     let id = isize::MIN + self.count;
@@ -118,7 +118,7 @@ impl Deck {
             }
             let c = self.cards.get_mut(&win).unwrap();
             c.1 = away;
-            let from = (first && !new).then(|| Pose { alpha: 0.0, ..pose(away + away.signum()) });
+            let from = (first && !new).then(|| Pose { alpha: 0.0, ..pose(away) });
             c.0.go(from, pose(away), on.filter(|_| !(first && new)))?;
             c.0.mark(away == 0, time)?;
         }
