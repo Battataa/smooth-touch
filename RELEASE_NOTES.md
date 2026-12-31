@@ -1,3 +1,22 @@
+## New in 0.7.1-light.1
+
+### New
+
+- **A heart for Spotify**: adds the song that is playing to your Liked Songs, from the player and from the music pill. It is filled when Spotify already has the song there. It presses the button in Spotify's own window, so nothing has to be connected. It only adds; to take a song out, use Spotify.
+- **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
+- **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
+
+### Fixed
+
+- The address of an online calendar (.ics) is kept when you paste it and close the settings without pressing Enter.
+- Tray icons that came without a picture are asked for again, and so are those of programs without a window of their own. If Discord is still missing for you, please say so.
+- The list of programs that use the network counts IPv6 too, and says when the speeds need Smooth to run as administrator.
+
+### New from Smooth 0.7.1
+
+- Notifications show at once again. In 0.7.0 they could come many seconds late, or only with the next one.
+- A click on a notification of Discord, and of many other programs made with Electron, leads to the chat it is about.
+
 ## New in 0.7.0-light.1
 
 ### Fixed
@@ -95,6 +114,8 @@ at much less cost.
 - [avram-florin](https://github.com/avram-florin): the fix for notifications writing to the disk without end
 - [Tanuj-Sood](https://github.com/Tanuj-Sood): lyrics, mouse battery, custom widgets, unit conversion
 - [SinghZoren](https://github.com/SinghZoren): logos and rings for the AI limits
+- [basarersek](https://github.com/basarersek): the 3D cards of Alt+Tab
+- [Kanggod9](https://github.com/Kanggod9) and Phạm Thanh Huy: fixes for missing tray icons
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
@@ -279,7 +300,7 @@ run it at all. Please do not switch that off for Smooth: keep the version you ha
 
 - Needs Windows 11 on x64. Tried on build 26300 only, with one AMD graphics card and one screen.
 - Memory is usually around 250 MB. It can jump for a moment when a lot is happening, and comes back down by itself.
-- This version takes in a lot from the original, so it is a big step. If something is wrong, light.7 is still there to go back to.
+- This version takes in a lot from the original, so it is a big step. If something is wrong, the older versions are still there to go back to.
 - Updating by itself was tried from light.6 to light.7 on one PC. If it does not work for you, please say so.
 - The T3 Code chat was tried with sample data only, not with a real conversation.
 - Windows shows its own notification pop-ups too, until you turn on *Do not disturb* in Windows.
@@ -289,7 +310,8 @@ run it at all. Please do not switch that off for Smooth: keep the version you ha
 
 By [fursonek and the Smooth contributors](https://github.com/fursonek/smooth), [123gg456atonix](https://github.com/123gg456atonix),
 [SaMaili](https://github.com/SaMaili/liquid-glass-renderer), [ChamathSadaru](https://github.com/ChamathSadaru), [avram-florin](https://github.com/avram-florin),
-[Darkmuzishn0001](https://github.com/Darkmuzishn0001), adame, [Tanuj-Sood](https://github.com/Tanuj-Sood) and [SinghZoren](https://github.com/SinghZoren). `CREDITS.md` in the source says who did what.
+[Darkmuzishn0001](https://github.com/Darkmuzishn0001), adame, [Tanuj-Sood](https://github.com/Tanuj-Sood), [SinghZoren](https://github.com/SinghZoren),
+[basarersek](https://github.com/basarersek), [Kanggod9](https://github.com/Kanggod9) and Phạm Thanh Huy. `CREDITS.md` in the source says who did what.
 The changes new in this edition were written with Claude, an AI model by Anthropic.
 
 Free software under the GNU GPL, version 3. The full source is in the zip next to the program.

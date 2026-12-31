@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.1-light.1
+
+### New
+
+- **A heart for Spotify**: adds the song that is playing to your Liked Songs, from the player and from the music pill. It is filled when Spotify already has the song there. It presses the button in Spotify's own window, so nothing has to be connected. It only adds; to take a song out, use Spotify.
+- **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
+- **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
+
+### Fixed
+
+- The address of an online calendar (.ics) is kept when you paste it and close the settings without pressing Enter.
+- Tray icons that came without a picture are asked for again, and so are those of programs without a window of their own. If Discord is still missing for you, please say so.
+- The list of programs that use the network counts IPv6 too, and says when the speeds need Smooth to run as administrator.
+
+### New from Smooth 0.7.1
+
+- Notifications show at once again. In 0.7.0 they could come many seconds late, or only with the next one.
+- A click on a notification of Discord, and of many other programs made with Electron, leads to the chat it is about.
+
 ## 0.7.0-light.1
 
 ### Fixed
