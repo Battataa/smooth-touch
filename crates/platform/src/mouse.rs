@@ -4,7 +4,9 @@
 //! queried in its family's dialect (see `smooth_core::mouse`). This runs on
 //! a worker thread every few minutes; between looks nothing is open and
 //! nothing polls. A mouse that is off or absent simply yields `None`.
+use smooth_core::battery::DeviceKind;
 use smooth_core::mouse::{self, Charge, Dialect};
+use std::collections::HashSet;
 use windows::core::*;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -16,6 +18,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mouse {
     pub name: String,
+    pub kind: DeviceKind,
     pub percent: u8,
     pub charging: Option<bool>,
 }
@@ -32,35 +35,88 @@ struct Coll {
     name: String,
 }
 
-/// The first wireless mouse that answers, if any.
+/// The first wireless HID device that answers, if any.
 pub fn battery() -> Option<Mouse> {
+    batteries().into_iter().next()
+}
+
+/// All wireless HID devices (2.4 GHz receivers and standard HID battery devices) that answer.
+pub fn batteries() -> Vec<Mouse> {
     let mut colls = collections();
     // The battery channel of CompX-family receivers is FF02:0002; other
     // vendor collections on the same dongle are tried only after it.
     colls.sort_by_key(|c| !(c.page == 0xFF02 && c.usage == 0x0002));
+    let mut found = Vec::new();
+    let mut seen: HashSet<(u16, u16, String)> = HashSet::new();
+    let mut push = |c: &Coll, dev_name: String, ch: Charge| {
+        let key = (c.vid, c.pid, dev_name.to_lowercase());
+        if seen.insert(key) {
+            found.push(Mouse { name: dev_name, kind: device_kind(c.vid, c.pid, &colls), percent: ch.percent, charging: ch.charging });
+        }
+    };
     // Vendor dialects first: they know charging state and are unambiguous.
     for c in &colls {
-        let charge = match mouse::dialect(c.vid) {
-            Dialect::Hidpp if c.page == 0xFF00 && c.out_len >= 7 && c.in_len >= 7 => hidpp(c),
-            Dialect::Razer if c.feat_len >= 91 => razer(c),
-            Dialect::Kysona if c.page >= 0xFF00 && c.in_len >= 17 && c.out_len >= 17 && !headset(c) => kysona(c),
-            _ => None,
-        };
-        if let Some(ch) = charge {
-            return Some(Mouse { name: name(c), percent: ch.percent, charging: ch.charging });
+        match mouse::dialect(c.vid) {
+            Dialect::Hidpp if c.page == 0xFF00 && c.out_len >= 7 && c.in_len >= 7 => {
+                for (slot, ch) in hidpp_all(c) {
+                    let base = name(c);
+                    let dev_name = if slot > 1 && base == "Logitech mouse" { format!("Logitech device {slot}") } else { base };
+                    push(c, dev_name, ch);
+                }
+            }
+            Dialect::Razer if c.feat_len >= 91 => {
+                if let Some(ch) = razer(c) {
+                    push(c, name(c), ch);
+                }
+            }
+            Dialect::Kysona if c.page >= 0xFF00 && c.in_len >= 17 && c.out_len >= 17 && !headset(c) => {
+                if let Some(ch) = kysona(c) {
+                    push(c, name(c), ch);
+                }
+            }
+            Dialect::EightBitDo if c.page >= 0xFF00 && c.in_len >= 24 && c.out_len >= 9 => {
+                if let Some(ch) = eightbitdo(c) {
+                    push(c, name(c), ch);
+                }
+            }
+            _ => {}
         }
     }
-    // Then any mouse exposing the standard HID battery usage.
-    let mice: Vec<(u16, u16)> = colls.iter().filter(|c| c.page == 1 && c.usage == 2).map(|c| (c.vid, c.pid)).collect();
+    // Then any device exposing the standard HID battery usage (skipping digitizers).
     for c in &colls {
-        if c.page == 0x0D || !mice.contains(&(c.vid, c.pid)) {
-            continue; // digitizers are never asked; keyboards are not mice
+        if c.page == 0x0D {
+            continue;
         }
         if let Some(ch) = generic(c) {
-            return Some(Mouse { name: name(c), percent: ch.percent, charging: ch.charging });
+            push(c, name(c), ch);
         }
     }
-    None
+    found
+}
+
+fn device_kind(vid: u16, pid: u16, colls: &[Coll]) -> DeviceKind {
+    if vid == 0x2DC8 {
+        return DeviceKind::Gamepad;
+    }
+    let same = || colls.iter().filter(|c| c.vid == vid && c.pid == pid);
+    if same().any(|c| c.page == 0x01 && matches!(c.usage, 0x04 | 0x05)) {
+        return DeviceKind::Gamepad;
+    }
+    let has_mouse = same().any(|c| c.page == 0x01 && c.usage == 0x02);
+    let has_kbd = same().any(|c| c.page == 0x01 && c.usage == 0x06);
+    if has_mouse && !has_kbd {
+        return DeviceKind::Mouse;
+    }
+    if has_kbd && !has_mouse {
+        return DeviceKind::Keyboard;
+    }
+    if same().any(|c| c.page == 0x0C && matches!(c.usage, 0x01 | 0x05)) {
+        return DeviceKind::Headset;
+    }
+    if has_mouse {
+        return DeviceKind::Mouse;
+    }
+    DeviceKind::Other
 }
 
 fn name(c: &Coll) -> String {
@@ -70,6 +126,7 @@ fn name(c: &Coll) -> String {
     match c.vid {
         0x046D => "Logitech mouse".into(),
         0x1532 => "Razer mouse".into(),
+        0x2DC8 => "8BitDo controller".into(),
         _ => "Wireless mouse".into(),
     }
 }
@@ -246,9 +303,25 @@ fn kysona(c: &Coll) -> Option<Charge> {
     found
 }
 
-fn hidpp(c: &Coll) -> Option<Charge> {
+fn eightbitdo(c: &Coll) -> Option<Charge> {
     let h = open(&c.path)?;
-    let found = (1..=6u8).find_map(|device| hidpp_device(h, c, device));
+    let found = (|| {
+        let info = ask(h, &mouse::eightbitdo::request(mouse::eightbitdo::INFO, c.out_len), c.in_len, 650)?;
+        if !mouse::eightbitdo::is_ultimate_2(&info) {
+            return None;
+        }
+        let reply = ask(h, &mouse::eightbitdo::request(mouse::eightbitdo::BATTERY, c.out_len), c.in_len, 650)?;
+        mouse::eightbitdo::parse_battery(&reply, false)
+    })();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    found
+}
+
+fn hidpp_all(c: &Coll) -> Vec<(u8, Charge)> {
+    let Some(h) = open(&c.path) else { return Vec::new() };
+    let found: Vec<(u8, Charge)> = (1..=6u8).filter_map(|device| Some((device, hidpp_device(h, c, device)?))).collect();
     unsafe {
         let _ = CloseHandle(h);
     }

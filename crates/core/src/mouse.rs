@@ -19,6 +19,8 @@ pub enum Dialect {
     /// The shared 17-byte report of Kysona, Pulsar, ATK/VXE, Lamzu-class
     /// and Attack Shark receivers.
     Kysona,
+    /// 8BitDo Ultimate 2 wireless receiver (0x2DC8).
+    EightBitDo,
     /// Only the standard HID battery usage, if the device exposes one.
     Generic,
 }
@@ -30,7 +32,40 @@ pub fn dialect(vid: u16) -> Dialect {
         // Kysona/Pulsar/ATK share 3554; ATK dongles also appear as 373B,
         // Pulsar's own receivers as 3710, G-Wolves as 33E4.
         0x3554 | 0x373B | 0x3710 | 0x33E4 => Dialect::Kysona,
+        0x2DC8 => Dialect::EightBitDo,
         _ => Dialect::Generic,
+    }
+}
+
+/// 8BitDo Ultimate 2 receiver query packets (from PR #819).
+pub mod eightbitdo {
+    pub const INFO: &[u8] = &[0x81, 4, 0, 1];
+    pub const LINK: &[u8] = &[0x81, 4, 0x20, 1];
+    pub const BATTERY: &[u8] = &[0x81, 4, 0x21, 1, 0, 0, 6];
+
+    pub fn request(cmd: &[u8], report_len: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; report_len.max(cmd.len() + 2)];
+        buf[0] = 0x02;
+        buf[1] = cmd.len() as u8;
+        buf[2..2 + cmd.len()].copy_from_slice(cmd);
+        buf
+    }
+
+    pub fn answers(cmd: &[u8], reply: &[u8]) -> bool {
+        reply.len() >= 6 && reply[0] == 0x02 && reply[4] == cmd[2] && reply[5] == cmd[3]
+    }
+
+    pub fn is_ultimate_2(reply: &[u8]) -> bool {
+        answers(INFO, reply) && reply.len() >= 24 && !matches!(u16::from_le_bytes([reply[22], reply[23]]), 0x6013 | 0x3109)
+    }
+
+    pub fn parse_battery(reply: &[u8], wired: bool) -> Option<super::Charge> {
+        if !answers(BATTERY, reply) || reply.len() < 19 {
+            return None;
+        }
+        let pct = reply[18] & 0x7f;
+        let charging = wired || (reply[18] & 0x80 != 0 && pct < 100);
+        (1..=100).contains(&pct).then_some(super::Charge { percent: pct, charging: Some(charging) })
     }
 }
 
@@ -198,7 +233,19 @@ mod tests {
         assert_eq!(dialect(0x1532), Dialect::Razer);
         assert_eq!(dialect(0x3554), Dialect::Kysona);
         assert_eq!(dialect(0x373B), Dialect::Kysona);
+        assert_eq!(dialect(0x2DC8), Dialect::EightBitDo);
         assert_eq!(dialect(0x1234), Dialect::Generic);
+    }
+
+    #[test]
+    fn eightbitdo_round_trip() {
+        let mut r = vec![0u8; 24];
+        (r[0], r[1], r[4], r[5], r[18]) = (2, 4, 0x21, 1, 0x80 | 32);
+        assert_eq!(eightbitdo::parse_battery(&r, false), Some(Charge { percent: 32, charging: Some(true) }));
+        (r[4], r[5], r[22], r[23]) = (0, 1, 0x13, 0x60);
+        assert!(!eightbitdo::is_ultimate_2(&r));
+        r[22] = 0x12;
+        assert!(eightbitdo::is_ultimate_2(&r));
     }
 
     #[test]
