@@ -3,6 +3,7 @@ pub mod bar;
 pub mod clips;
 pub mod discord;
 pub mod emoji;
+pub mod flags;
 pub mod home;
 pub mod island;
 pub mod keyboard;

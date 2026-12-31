@@ -90,6 +90,15 @@ pub enum Grab {
         slot: Slot,
         from: Rect,
     },
+    /// Dragging to pan the interactive NordVPN world map (short click still triggers a country pin).
+    VpnMap {
+        slot: Slot,
+        place: Option<Place>,
+        panel: Rect,
+        start: (f32, f32),
+        last: (f32, f32),
+        dragged: bool,
+    },
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -448,6 +457,19 @@ impl App {
                     }
                 }
                 self.grab = Grab::SpaceTrackpad { start_x, anchor_x, active, slot, from };
+            }
+            Grab::VpnMap { slot, place, panel, start, last, dragged } => {
+                let (slot, place, panel, start, last, mut dragged) = (*slot, *place, *panel, *start, *last, *dragged);
+                if !dragged && (x - start.0).hypot(y - start.1) >= 4.0 {
+                    dragged = true;
+                    self.hide_tip();
+                }
+                if dragged {
+                    let area = crate::views::vpn::proj_rect(panel);
+                    self.st.nord.pan(x - last.0, y - last.1, area, Instant::now());
+                    self.dirty |= topic::NET;
+                }
+                self.grab = Grab::VpnMap { slot, place, panel, start, last: (x, y), dragged };
             }
         }
     }
@@ -865,6 +887,13 @@ impl App {
                         self.grab = Grab::Keyboard { gx: x - surface.rect.x, gy: y - surface.rect.y, sx: x, sy: y, active: false };
                         return;
                     }
+                    if surface.what == What::Widget(Island::Vpn) && x >= surface.rect.x + crate::views::vpn::SIDE_W {
+                        if !self.touch.dispatch {
+                            win::capture(Some(h));
+                        }
+                        self.grab = Grab::VpnMap { slot, place: None, panel: surface.rect, start: (x, y), last: (x, y), dragged: false };
+                        return;
+                    }
                 }
             }
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
@@ -928,6 +957,10 @@ impl App {
                 Grab::Keyboard { gx: x - kb_rect.x, gy: y - kb_rect.y, sx: x, sy: y, active: false }
             }
             (Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), Button::Left) => Grab::SpaceTrackpad { start_x: x, anchor_x: x, active: false, slot, from: r },
+            (Act::NordPin(_), Button::Left) => {
+                let panel = self.screens[n].surface(slot).map(|s| s.rect).unwrap_or(r);
+                Grab::VpnMap { slot, place: Some(place), panel, start: (x, y), last: (x, y), dragged: false }
+            }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 if self.touch.dispatch && self.st.tablet && !self.run.hands_off {
@@ -1134,6 +1167,12 @@ impl App {
                     self.act(Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), at);
                 }
             }
+            Grab::VpnMap { slot, place: Some(place), dragged: false, .. } if button == Button::Left => {
+                if let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) {
+                    let at = At { monitor, slot, from, x, y };
+                    self.act(spot.act, at);
+                }
+            }
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -1191,7 +1230,7 @@ impl App {
                     self.dirty |= topic::KEYBOARD;
                 }
             }
-            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
+            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside | Grab::VpnMap { .. } => {}
         }
     }
 
@@ -1620,6 +1659,13 @@ impl App {
                 self.turned -= steps * 60;
                 self.volume(steps);
             }
+            return;
+        }
+        if let Some(surface) = self.screens[n].surface(slot).filter(|s| s.what == What::Widget(Island::Vpn) && x >= s.rect.x + crate::views::vpn::SIDE_W) {
+            let area = crate::views::vpn::proj_rect(surface.rect);
+            let factor = 0.9985_f32.powf(turn.delta as f32);
+            self.st.nord.zoom(factor, x, y, area, Instant::now());
+            self.dirty |= topic::NET;
             return;
         }
         let leaves = self.screens[n].surface(slot).filter(|s| s.page.out.leaves.zip(s.local(x, y)).is_some_and(|(r, (x, y))| r.contains(x, y)));

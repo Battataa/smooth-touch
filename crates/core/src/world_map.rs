@@ -9,17 +9,20 @@ pub enum Region {
     #[default]
     Europe,
     World,
+    Africa,
     Americas,
     Asia,
 }
 
 impl Region {
-    pub const ALL: [Region; 4] = [Region::World, Region::Europe, Region::Americas, Region::Asia];
+    pub const ALL: [Region; 5] = [Region::World, Region::Europe, Region::Africa, Region::Americas, Region::Asia];
     pub fn label(self, fr: bool) -> &'static str {
         match (self, fr) {
             (Region::World, true) => "Monde",
             (Region::World, false) => "World",
             (Region::Europe, _) => "Europe",
+            (Region::Africa, true) => "Afrique",
+            (Region::Africa, false) => "Africa",
             (Region::Americas, true) => "Amériques",
             (Region::Americas, false) => "Americas",
             (Region::Asia, true) => "Asie",
@@ -31,13 +34,16 @@ impl Region {
             // Full natural globe including complete Greenland, Arctic Canada, and Siberia.
             Region::World => (-168.0, 178.0, -56.0, 84.0),
             Region::Europe => (-12.5, 34.5, 35.0, 64.5),
+            Region::Africa => (-20.0, 56.0, -37.0, 38.0),
             Region::Americas => (-134.0, -34.0, -54.0, 64.0),
             Region::Asia => (54.0, 166.0, -42.0, 58.0),
         }
     }
     pub fn for_coords(lat: f32, lon: f32) -> Region {
-        if (-15.0..=40.0).contains(&lon) && (33.0..=70.0).contains(&lat) {
+        if (-15.0..=40.0).contains(&lon) && (34.0..=71.0).contains(&lat) {
             Region::Europe
+        } else if (-24.0..=55.0).contains(&lon) && (-40.0..=34.0).contains(&lat) {
+            Region::Africa
         } else if (-170.0..=-25.0).contains(&lon) {
             Region::Americas
         } else if (45.0..=180.0).contains(&lon) && (-48.0..=62.0).contains(&lat) {
@@ -62,19 +68,113 @@ fn map_y(lat_deg: f32) -> f32 {
     1.25 * (std::f32::consts::FRAC_PI_4 + 0.4 * r).tan().ln()
 }
 
-/// Projects `(lat, lon)` in degrees onto screen rectangle `area` using explicit `bounds`.
-pub fn project_bounds(lat: f32, lon: f32, (lo0, lo1, la0, la1): Bounds, area: Rect) -> (f32, f32) {
+fn inv_map_y(y: f32) -> f32 {
+    (2.5 * ((0.8 * y).exp().atan() - std::f32::consts::FRAC_PI_4)).to_degrees().clamp(-85.0, 85.0)
+}
+
+fn viewport(bounds: Bounds, area: Rect) -> (f32, f32, f32, f32) {
+    let (lo0, lo1, la0, la1) = bounds;
     let (y0, y1) = (map_y(la1), map_y(la0));
     let span_x = (lo1 - lo0).to_radians().max(0.01);
     let span_y = (y0 - y1).abs().max(0.01);
-    let scale = (area.w / span_x).min(area.h / span_y);
-    let map_w = span_x * scale;
-    let map_h = span_y * scale;
-    let ox = area.x + (area.w - map_w) * 0.5;
-    let oy = area.y + (area.h - map_h) * 0.5;
-    let x = ox + (lon - lo0).to_radians() * scale;
+    let scale = (area.w / span_x).min(area.h / span_y).max(0.01);
+    let ox = area.x + (area.w - span_x * scale) * 0.5;
+    let oy = area.y + (area.h - span_y * scale) * 0.5;
+    (scale, ox, oy, y0)
+}
+
+/// Projects `(lat, lon)` in degrees onto screen rectangle `area` using explicit `bounds`.
+pub fn project_bounds(lat: f32, lon: f32, bounds: Bounds, area: Rect) -> (f32, f32) {
+    let (scale, ox, oy, y0) = viewport(bounds, area);
+    let x = ox + (lon - bounds.0).to_radians() * scale;
     let y = oy + (y0 - map_y(lat)) * scale;
     (x, y)
+}
+
+/// Inverse-projects screen coordinates `(px, py)` back to `(lat, lon)` in degrees.
+pub fn unproject_bounds(px: f32, py: f32, bounds: Bounds, area: Rect) -> (f32, f32) {
+    let (scale, ox, oy, y0) = viewport(bounds, area);
+    let lon = (bounds.0 + ((px - ox) / scale).to_degrees()).clamp(-180.0, 180.0);
+    let lat = inv_map_y(y0 - (py - oy) / scale);
+    (lat, lon)
+}
+
+/// Pans `bounds` by screen pixel delta `(dx, dy)` with 1:1 Miller tracking.
+pub fn pan_bounds(bounds: Bounds, dx: f32, dy: f32, area: Rect) -> Bounds {
+    let (scale, _, _, _) = viewport(bounds, area);
+    let (lo0, lo1, la0, la1) = bounds;
+    let span_lon = (lo1 - lo0).clamp(12.0, 354.0);
+    let mut nlo0 = lo0 - (dx / scale).to_degrees();
+    let mut nlo1 = nlo0 + span_lon;
+    if nlo0 < -178.0 {
+        nlo0 = -178.0;
+        nlo1 = nlo0 + span_lon;
+    }
+    if nlo1 > 180.0 {
+        nlo1 = 180.0;
+        nlo0 = nlo1 - span_lon;
+    }
+    let (ymin_lim, ymax_lim) = (map_y(-62.0), map_y(84.5));
+    let (ya0, ya1) = (map_y(la0), map_y(la1));
+    let span_y = (ya1 - ya0).clamp(0.15, ymax_lim - ymin_lim);
+    let mut ny0 = ya0 + dy / scale;
+    let mut ny1 = ny0 + span_y;
+    if ny0 < ymin_lim {
+        ny0 = ymin_lim;
+        ny1 = ny0 + span_y;
+    }
+    if ny1 > ymax_lim {
+        ny1 = ymax_lim;
+        ny0 = ny1 - span_y;
+    }
+    (nlo0, nlo1, inv_map_y(ny0), inv_map_y(ny1))
+}
+
+/// Zooms `bounds` by `factor` (`< 1` zooms in, `> 1` zooms out) around screen cursor `(px, py)`.
+pub fn zoom_bounds(bounds: Bounds, factor: f32, px: f32, py: f32, area: Rect) -> Bounds {
+    let (anchor_lat, anchor_lon) = unproject_bounds(px, py, bounds, area);
+    let (lo0, lo1, la0, la1) = bounds;
+    let cur_lon = (lo1 - lo0).max(1.0);
+    let new_lon = (cur_lon * factor).clamp(18.0, 346.0);
+    let ratio = new_lon / cur_lon;
+
+    let frac_x = ((anchor_lon - lo0) / cur_lon).clamp(0.0, 1.0);
+    let mut nlo0 = anchor_lon - frac_x * new_lon;
+    let mut nlo1 = nlo0 + new_lon;
+    if nlo0 < -178.0 {
+        nlo0 = -178.0;
+        nlo1 = (nlo0 + new_lon).min(180.0);
+    }
+    if nlo1 > 180.0 {
+        nlo1 = 180.0;
+        nlo0 = (nlo1 - new_lon).max(-178.0);
+    }
+
+    let (ymin_lim, ymax_lim) = (map_y(-62.0), map_y(84.5));
+    let (ya0, ya1) = (map_y(la0), map_y(la1));
+    let ay = map_y(anchor_lat);
+    let cur_y = (ya1 - ya0).max(0.1);
+    let new_y = (cur_y * ratio).clamp(0.22, ymax_lim - ymin_lim);
+    let frac_y = ((ay - ya0) / cur_y).clamp(0.0, 1.0);
+    let mut ny0 = ay - frac_y * new_y;
+    let mut ny1 = ny0 + new_y;
+    if ny0 < ymin_lim {
+        ny0 = ymin_lim;
+        ny1 = (ny0 + new_y).min(ymax_lim);
+    }
+    if ny1 > ymax_lim {
+        ny1 = ymax_lim;
+        ny0 = (ny1 - new_y).max(ymin_lim);
+    }
+    (nlo0, nlo1, inv_map_y(ny0), inv_map_y(ny1))
+}
+
+/// Returns whether `(lat, lon)` sits comfortably inside `bounds` (with an inner 12% margin).
+pub fn contains_comfortably(bounds: Bounds, lat: f32, lon: f32) -> bool {
+    let (lo0, lo1, la0, la1) = bounds;
+    let mx = (lo1 - lo0) * 0.10;
+    let my = (la1 - la0) * 0.10;
+    lon >= lo0 + mx && lon <= lo1 - mx && lat >= la0 + my && lat <= la1 - my
 }
 
 /// Projects `(lat, lon)` in degrees onto screen rectangle `area` for a fixed `region`.

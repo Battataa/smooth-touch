@@ -10,11 +10,32 @@ use smooth_core::{rect, Rect};
 use smooth_platform::nordvpn::{self, Country, State as NordConn, POPULAR_CODES};
 use std::time::Instant;
 
-const SIDE_W: f32 = 236.0;
+pub const SIDE_W: f32 = 236.0;
 const SEARCH_H: f32 = 34.0;
 const QUICK_H: f32 = 36.0;
 const TITLE_H: f32 = 24.0;
 const ROW_H: f32 = 34.0;
+
+/// Projection viewport inside the right map area of the NordVPN panel (works in local or desktop coords).
+pub fn proj_rect(panel: Rect) -> Rect {
+    let rx = panel.x + SIDE_W;
+    let rw = (panel.w - SIDE_W).max(80.0);
+    rect(rx + 12.0, panel.y + 68.0, (rw - 26.0).max(40.0), (panel.h - 162.0).max(80.0))
+}
+
+/// Active connected or in-flight target coordinates `(lat, lon)` for animations and map markers.
+pub fn current_coords(st: &State) -> Option<(f32, f32)> {
+    let (state, country, _) = effective(st);
+    if state == NordConn::Disconnected {
+        return None;
+    }
+    let (lat, lon) = if state == NordConn::Connected && st.nord.nord.country.eq_ignore_ascii_case(&country) && (st.nord.nord.lat.abs() > 0.01 || st.nord.nord.lon.abs() > 0.01) {
+        (st.nord.nord.lat, st.nord.nord.lon)
+    } else {
+        nordvpn::find_country(&country).map_or((0.0, 0.0), |c| (c.lat, c.lon))
+    };
+    (lat.abs() > 0.01 || lon.abs() > 0.01).then_some((lat, lon))
+}
 
 #[derive(Clone, Debug)]
 enum Entry {
@@ -65,235 +86,9 @@ pub fn detail(st: &State) -> String {
     }
 }
 
-/// Draws a crisp Direct2D vector mini-flag (Windows Segoe UI Emoji renders flag emojis as plain letters).
-fn draw_flag(ui: &Ui, box_r: Rect, code: &str) {
-    let r = box_r.center(20.0, 14.0);
-    let c = ui.c;
-    let up = code.to_ascii_uppercase();
-    let vtri = |a: u32, b: u32, d: u32| {
-        let w = r.w / 3.0;
-        ui.p.fill(rect(r.x, r.y, w + 0.5, r.h), 1.5, rgb(a));
-        ui.p.fill(rect(r.x + w, r.y, w + 0.5, r.h), 0.0, rgb(b));
-        ui.p.fill(rect(r.x + 2.0 * w, r.y, w, r.h), 1.5, rgb(d));
-    };
-    let htri = |a: u32, b: u32, d: u32| {
-        let h = r.h / 3.0;
-        ui.p.fill(rect(r.x, r.y, r.w, h + 0.5), 1.5, rgb(a));
-        ui.p.fill(rect(r.x, r.y + h, r.w, h + 0.5), 0.0, rgb(b));
-        ui.p.fill(rect(r.x, r.y + 2.0 * h, r.w, h), 1.5, rgb(d));
-    };
-    let hbi = |a: u32, b: u32| {
-        let h = r.h * 0.5;
-        ui.p.fill(rect(r.x, r.y, r.w, h + 0.5), 1.5, rgb(a));
-        ui.p.fill(rect(r.x, r.y + h, r.w, h), 1.5, rgb(b));
-    };
-    let nordic = |bg: u32, cross: u32, inner: Option<u32>| {
-        ui.p.fill(r, 3.0, rgb(bg));
-        ui.p.fill(rect(r.x + r.w * 0.28, r.y, 3.0, r.h), 0.0, rgb(cross));
-        ui.p.fill(rect(r.x, r.cy() - 1.5, r.w, 3.0), 0.0, rgb(cross));
-        if let Some(ic) = inner {
-            ui.p.fill(rect(r.x + r.w * 0.28 + 0.8, r.y, 1.4, r.h), 0.0, rgb(ic));
-            ui.p.fill(rect(r.x, r.cy() - 0.7, r.w, 1.4), 0.0, rgb(ic));
-        }
-    };
-
-    let drawn = match up.as_str() {
-        "FR" => {
-            vtri(0x0055A4, 0xF7F7F7, 0xEF4135);
-            true
-        }
-        "IT" => {
-            vtri(0x009246, 0xF7F7F7, 0xCE2B37);
-            true
-        }
-        "BE" => {
-            vtri(0x181818, 0xFDDA24, 0xEF3340);
-            true
-        }
-        "IE" => {
-            vtri(0x169B62, 0xF7F7F7, 0xFF883E);
-            true
-        }
-        "RO" => {
-            vtri(0x002B7F, 0xFCD116, 0xCE1126);
-            true
-        }
-        "MX" => {
-            vtri(0x006847, 0xF7F7F7, 0xCE1126);
-            true
-        }
-        "DE" => {
-            htri(0x181818, 0xDD0000, 0xFFCE00);
-            true
-        }
-        "NL" => {
-            htri(0xAE1C28, 0xF7F7F7, 0x21468B);
-            true
-        }
-        "LU" => {
-            htri(0xED2939, 0xF7F7F7, 0x00A1DE);
-            true
-        }
-        "AT" => {
-            htri(0xED2939, 0xF7F7F7, 0xED2939);
-            true
-        }
-        "HU" => {
-            htri(0xCD2A3E, 0xF7F7F7, 0x436F4D);
-            true
-        }
-        "BG" => {
-            htri(0xF7F7F7, 0x00966E, 0xD62612);
-            true
-        }
-        "EE" => {
-            htri(0x0072CE, 0x181818, 0xF7F7F7);
-            true
-        }
-        "LT" => {
-            htri(0xFDB913, 0x006A44, 0xC1272D);
-            true
-        }
-        "LV" => {
-            htri(0x9E3039, 0xF7F7F7, 0x9E3039);
-            true
-        }
-        "AR" => {
-            htri(0x74ACDF, 0xF7F7F7, 0x74ACDF);
-            true
-        }
-        "IN" => {
-            htri(0xFF9933, 0xF7F7F7, 0x138808);
-            true
-        }
-        "ES" => {
-            ui.p.fill(r, 3.0, rgb(0xAA151B));
-            ui.p.fill(rect(r.x, r.y + r.h * 0.25, r.w, r.h * 0.5), 0.0, rgb(0xF1BF00));
-            true
-        }
-        "PL" => {
-            hbi(0xF7F7F7, 0xDC143C);
-            true
-        }
-        "UA" => {
-            hbi(0x0057B7, 0xFFD700);
-            true
-        }
-        "ID" => {
-            hbi(0xCE1126, 0xF7F7F7);
-            true
-        }
-        "SG" => {
-            hbi(0xEF3340, 0xF7F7F7);
-            true
-        }
-        "CH" => {
-            ui.p.fill(r, 3.0, rgb(0xD52B1E));
-            ui.p.fill(rect(r.cx() - 4.0, r.cy() - 1.3, 8.0, 2.6), 0.5, Color::WHITE);
-            ui.p.fill(rect(r.cx() - 1.3, r.cy() - 4.0, 2.6, 8.0), 0.5, Color::WHITE);
-            true
-        }
-        "JP" => {
-            ui.p.fill(r, 3.0, rgb(0xF7F7F7));
-            ui.p.circle(r.cx(), r.cy(), 3.8, rgb(0xBC002D));
-            true
-        }
-        "KR" => {
-            ui.p.fill(r, 3.0, rgb(0xF7F7F7));
-            ui.p.circle(r.cx(), r.cy(), 3.4, rgb(0xCD2E3A));
-            ui.p.fill(rect(r.cx() - 3.2, r.cy(), 6.4, 3.2), 1.5, rgb(0x0047A0));
-            true
-        }
-        "CA" => {
-            ui.p.fill(r, 3.0, rgb(0xD80621));
-            ui.p.fill(rect(r.x + r.w * 0.26, r.y, r.w * 0.48, r.h), 0.0, rgb(0xF7F7F7));
-            ui.p.circle(r.cx(), r.cy(), 2.6, rgb(0xD80621));
-            true
-        }
-        "US" => {
-            ui.p.fill(r, 3.0, rgb(0xF7F7F7));
-            for i in 0..4 {
-                ui.p.fill(rect(r.x, r.y + i as f32 * (r.h / 3.5), r.w, 2.0), 0.0, rgb(0xB22234));
-            }
-            ui.p.fill(rect(r.x, r.y, r.w * 0.46, r.h * 0.55), 0.0, rgb(0x3C3B6E));
-            true
-        }
-        "GB" => {
-            ui.p.fill(r, 3.0, rgb(0x012169));
-            ui.p.polyline(&[(r.x, r.y), (r.right(), r.bottom())], 2.0, Color::WHITE, false);
-            ui.p.polyline(&[(r.right(), r.y), (r.x, r.bottom())], 2.0, Color::WHITE, false);
-            ui.p.fill(rect(r.cx() - 2.0, r.y, 4.0, r.h), 0.0, Color::WHITE);
-            ui.p.fill(rect(r.x, r.cy() - 2.0, r.w, 4.0), 0.0, Color::WHITE);
-            ui.p.fill(rect(r.cx() - 1.1, r.y, 2.2, r.h), 0.0, rgb(0xC8102E));
-            ui.p.fill(rect(r.x, r.cy() - 1.1, r.w, 2.2), 0.0, rgb(0xC8102E));
-            true
-        }
-        "SE" => {
-            nordic(0x006AA7, 0xFECC02, None);
-            true
-        }
-        "DK" => {
-            nordic(0xC8102E, 0xF7F7F7, None);
-            true
-        }
-        "FI" => {
-            nordic(0xF7F7F7, 0x003580, None);
-            true
-        }
-        "NO" => {
-            nordic(0xBA0C2F, 0xF7F7F7, Some(0x00205B));
-            true
-        }
-        "IS" => {
-            nordic(0x02529C, 0xF7F7F7, Some(0xDC1E35));
-            true
-        }
-        "PT" => {
-            ui.p.fill(r, 3.0, rgb(0xFF0000));
-            ui.p.fill(rect(r.x, r.y, r.w * 0.4, r.h), 0.0, rgb(0x006600));
-            ui.p.circle(r.x + r.w * 0.4, r.cy(), 2.3, rgb(0xFFCC00));
-            true
-        }
-        "BR" => {
-            ui.p.fill(r, 3.0, rgb(0x009C3B));
-            ui.p.fill_poly(&[(r.cx(), r.y + 2.0), (r.right() - 2.5, r.cy()), (r.cx(), r.bottom() - 2.0), (r.x + 2.5, r.cy())], rgb(0xFFDF00));
-            ui.p.circle(r.cx(), r.cy(), 2.4, rgb(0x002776));
-            true
-        }
-        "AU" | "NZ" => {
-            ui.p.fill(r, 3.0, rgb(0x012169));
-            ui.p.fill(rect(r.x, r.y, r.w * 0.48, r.h * 0.52), 0.0, rgb(0xC8102E));
-            ui.p.circle(r.x + r.w * 0.75, r.cy() + 1.5, 1.5, Color::WHITE);
-            true
-        }
-        "TR" => {
-            ui.p.fill(r, 3.0, rgb(0xE30A17));
-            ui.p.circle(r.cx() - 1.5, r.cy(), 3.2, Color::WHITE);
-            ui.p.circle(r.cx() - 0.5, r.cy(), 2.5, rgb(0xE30A17));
-            true
-        }
-        "GR" => {
-            ui.p.fill(r, 3.0, rgb(0x0D5EAF));
-            ui.p.fill(rect(r.x, r.y + r.h * 0.35, r.w, 1.8), 0.0, Color::WHITE);
-            ui.p.fill(rect(r.x, r.y + r.h * 0.68, r.w, 1.8), 0.0, Color::WHITE);
-            true
-        }
-        "CZ" => {
-            hbi(0xF7F7F7, 0xD7141A);
-            ui.p.fill_poly(&[(r.x, r.y), (r.x + r.w * 0.46, r.cy()), (r.x, r.bottom())], rgb(0x11457E));
-            true
-        }
-        _ => false,
-    };
-
-    if drawn {
-        ui.p.stroke(r, 3.0, 0.75, if c.dark { Color::WHITE.alpha(0.20) } else { Color::BLACK.alpha(0.16) });
-    } else {
-        ui.p.fill(r, 3.5, c.well);
-        ui.p.stroke(r, 3.5, 0.7, c.line.alpha(0.45));
-        let label = if up.is_empty() { "··" } else { up.as_str() };
-        ui.center(label, r, 8.5, 700, c.dim);
-    }
+/// Draws a crisp Direct2D vector mini-flag for any NordVPN country.
+fn draw_flag(ui: &mut Ui, box_r: Rect, code: &str) {
+    super::flags::draw(ui, box_r, code);
 }
 
 /// Frosted glass capsule matching macOS Control Center / Apple Maps overlays.
@@ -459,26 +254,26 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
         ui.p.polyline(poly, 1.3, active_tint.alpha(0.35 + 0.55 * ease), true);
     }
 
-    // Active endpoint position on the current map view.
-    let active_pos = if state != NordConn::Disconnected {
-        let (lat, lon) = if st.nord.nord.lat.abs() > 0.01 || st.nord.nord.lon.abs() > 0.01 {
-            (st.nord.nord.lat, st.nord.nord.lon)
-        } else {
-            nordvpn::find_country(active_country).map_or((0.0, 0.0), |c| (c.lat, c.lon))
-        };
-        (lat.abs() > 0.01 || lon.abs() > 0.01).then(|| world_map::project_bounds(lat, lon, bounds, proj_rect))
-    } else {
-        None
-    };
+    // Active endpoint position on the current map view (uses target country while connecting).
+    let active_pos = current_coords(st).map(|(lat, lon)| world_map::project_bounds(lat, lon, bounds, proj_rect));
 
-    // Animated geodesic arc from France to target server (only when both endpoints sit in the visible right area).
+    // Animated geodesic arc from previous server (or home) to target server.
     let safe_box = rect(right.x + 8.0, right.y + 66.0, right.w - 16.0, (right.h - 156.0).max(40.0));
     if let Some((tx, ty)) = active_pos {
-        if !active_code.eq_ignore_ascii_case("FR") && safe_box.contains(tx, ty) {
-            let (hx, hy) = world_map::project_bounds(48.86, 2.35, bounds, proj_rect);
-            if safe_box.contains(hx, hy) && (hx - tx).hypot(hy - ty) > 22.0 {
-                let mx = (hx + tx) * 0.5;
-                let my = (hy + ty) * 0.5 - ((hx - tx).hypot(hy - ty) * 0.22).clamp(12.0, 48.0);
+        let origin = st.nord.arc_origin.or_else(|| (!active_code.eq_ignore_ascii_case("FR")).then_some((48.86, 2.35)));
+        if let Some((olat, olon)) = origin {
+            let (hx, hy) = world_map::project_bounds(olat, olon, bounds, proj_rect);
+            let dist = (hx - tx).hypot(hy - ty);
+            if dist > 22.0 && (safe_box.contains(tx, ty) || safe_box.contains(hx, hy)) {
+                let (dx, dy) = (tx - hx, ty - hy);
+                let (mut nx, mut ny) = (dy / dist, -dx / dist);
+                if ny > 0.15 || (ny.abs() <= 0.15 && nx < 0.0) {
+                    nx = -nx;
+                    ny = -ny;
+                }
+                let lift = (dist * 0.20).clamp(14.0, 56.0);
+                let mx = (hx + tx) * 0.5 + nx * lift;
+                let my = (hy + ty) * 0.5 + ny * lift;
                 let total_steps = 28usize;
                 let drawn_steps = ((total_steps as f32 * ease).ceil() as usize).clamp(2, total_steps);
                 let mut arc = Vec::with_capacity(drawn_steps + 1);
@@ -489,15 +284,16 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
                 }
                 ui.p.polyline(&arc, 3.2, active_tint.alpha(0.18), false);
                 ui.p.polyline(&arc, 1.35, active_tint.alpha(0.86), false);
-                // Travelling luminous photon dot at the tip while sweeping across the map.
                 if pulse < 0.99 {
                     if let Some(&(tip_x, tip_y)) = arc.last() {
                         ui.p.circle(tip_x, tip_y, 6.0, active_tint.alpha(0.30));
                         ui.p.circle(tip_x, tip_y, 2.6, Color::WHITE);
                     }
                 }
-                ui.p.circle(hx, hy, 4.0, c.text.alpha(0.16));
-                ui.p.circle(hx, hy, 2.0, c.text.alpha(0.72));
+                if safe_box.contains(hx, hy) {
+                    ui.p.circle(hx, hy, 4.0, c.text.alpha(0.16));
+                    ui.p.circle(hx, hy, 2.0, c.text.alpha(0.72));
+                }
             }
         }
     }
@@ -544,7 +340,7 @@ fn draw_map_layer(ui: &mut Ui, right: Rect, state: NordConn, active_country: &st
         }
         placed.push((px, py));
         let hit = rect(px - 9.0, py - 9.0, 18.0, 18.0);
-        let s = ui.spot(hit, &country.name, 9.0, Act::NordCountry(country.name.clone()));
+        let s = ui.spot(hit, &country.name, 9.0, Act::NordPin(country.name.clone()));
         s.tip = Some(country.name.clone());
         ui.p.circle(px, py, 4.4, pin_halo);
         ui.p.circle(px, py, 2.2, pin_col);
@@ -628,10 +424,10 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     ui.text(&sub_str, rect(hq.x, hq.y + 19.0, hq.w, 14.5), 11.0, 400, if state == NordConn::Connected { c.good } else { c.dim });
 
     // Floating frosted Region Zoom switcher cleanly positioned above the bottom status pill.
-    let seg_w = 304.0f32.min(right.w - 24.0);
+    let seg_w = 388.0f32.min(right.w - 24.0);
     let seg_r = rect(right.right() - seg_w - 14.0, right.bottom() - 88.0, seg_w, 28.0);
     glass_capsule(ui, seg_r, 14.0, None);
-    let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == r, Act::NordRegion(r))).collect();
+    let segs: Vec<(String, bool, Act)> = Region::ALL.iter().map(|&r| (r.label(fr).to_string(), st.nord.region == Some(r), Act::NordRegion(r))).collect();
     ui.segments(seg_r, &segs);
 
     // Floating bottom Liquid Glass Status Pill (Status · IP · Protocol · Open NordVPN).

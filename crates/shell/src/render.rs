@@ -572,33 +572,78 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Discord)
         }
-        "nordvpn" | "nordvpn-world" | "nordvpn-us" => {
+        "nordvpn" | "nordvpn-world" | "nordvpn-us" | "nordvpn-africa" => {
             let us = name == "nordvpn-us";
+            let af = name == "nordvpn-africa";
             st.nord.nord = os::nordvpn::Nord {
                 installed: true,
                 state: os::nordvpn::State::Connected,
-                country: if us { "United States" } else { "Switzerland" }.into(),
-                code: if us { "US" } else { "CH" }.into(),
-                city: if us { "Boston" } else { "Zurich" }.into(),
-                server: if us { "United States #412" } else { "Switzerland #101" }.into(),
+                country: if us {
+                    "United States"
+                } else if af {
+                    "South Africa"
+                } else {
+                    "Switzerland"
+                }
+                .into(),
+                code: if us {
+                    "US"
+                } else if af {
+                    "ZA"
+                } else {
+                    "CH"
+                }
+                .into(),
+                city: if us {
+                    "Boston"
+                } else if af {
+                    "Johannesburg"
+                } else {
+                    "Zurich"
+                }
+                .into(),
+                server: if us {
+                    "United States #412"
+                } else if af {
+                    "South Africa #114"
+                } else {
+                    "Switzerland #101"
+                }
+                .into(),
                 ip: if us { "187.13.13.216" } else { "187.15.173.71" }.into(),
                 protocol: "NordLynx".into(),
-                lat: if us { 42.36 } else { 47.37 },
-                lon: if us { -71.06 } else { 8.54 },
+                lat: if us {
+                    42.36
+                } else if af {
+                    -26.20
+                } else {
+                    47.37
+                },
+                lon: if us {
+                    -71.06
+                } else if af {
+                    28.05
+                } else {
+                    8.54
+                },
                 recent: vec![
                     os::nordvpn::Country { code: "US".into(), name: "United States".into(), lat: 42.36, lon: -71.06 },
+                    os::nordvpn::Country { code: "ZA".into(), name: "South Africa".into(), lat: -26.20, lon: 28.05 },
+                    os::nordvpn::Country { code: "MA".into(), name: "Morocco".into(), lat: 33.57, lon: -7.59 },
                     os::nordvpn::Country { code: "CH".into(), name: "Switzerland".into(), lat: 47.37, lon: 8.54 },
-                    os::nordvpn::Country { code: "GB".into(), name: "United Kingdom".into(), lat: 51.51, lon: -0.13 },
-                    os::nordvpn::Country { code: "FR".into(), name: "France".into(), lat: 48.86, lon: 2.35 },
                 ],
             };
-            st.nord.region = if name == "nordvpn-world" {
+            let reg = if name == "nordvpn-world" {
                 smooth_core::world_map::Region::World
             } else if us {
                 smooth_core::world_map::Region::Americas
+            } else if af {
+                smooth_core::world_map::Region::Africa
             } else {
                 smooth_core::world_map::Region::Europe
             };
+            st.nord.region = Some(reg);
+            st.nord.view = reg.bounds();
             What::Widget(Island::Vpn)
         }
         "menu-steam-status" => {

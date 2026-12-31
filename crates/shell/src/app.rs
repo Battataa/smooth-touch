@@ -800,6 +800,14 @@ impl App {
     fn settle(&mut self) -> Option<Instant> {
         self.pull_list();
         self.step_keys();
+        let mut vpn_anim = false;
+        if self.panel() == Some(&What::Widget(Island::Vpn)) {
+            let (running, repaint) = self.st.nord.step_anim(Instant::now());
+            vpn_anim = running;
+            if repaint {
+                self.dirty |= topic::NET;
+            }
+        }
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -830,10 +838,6 @@ impl App {
             }
         }
         // One step for each frame of the monitor, however many of them it has.
-        let vpn_anim = self.panel() == Some(&What::Widget(Island::Vpn)) && self.st.nord.animating(now);
-        if vpn_anim {
-            self.dirty |= topic::NET;
-        }
         let mut next = (self.keys_slide.is_some() || self.game_pull != 0.0 || vpn_anim).then(|| now + Duration::from_millis(6));
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
@@ -2221,6 +2225,7 @@ impl App {
                 self.dirty |= topic::DISCORD;
             }
             Msg::Nord(nord) => {
+                let was_targeting = st.nord.pending.as_ref().is_some_and(|(conn, target, _)| *conn && !target.is_empty() && nord.country.eq_ignore_ascii_case(target));
                 if let Some((connecting, target, until)) = &st.nord.pending {
                     let expired = Instant::now() >= *until;
                     let reached = if *connecting {
@@ -2235,12 +2240,12 @@ impl App {
                 if st.nord.nord != nord {
                     let newly_connected = nord.state == os::nordvpn::State::Connected && (st.nord.nord.state != os::nordvpn::State::Connected || st.nord.nord.country != nord.country);
                     st.nord.nord = nord;
-                    if newly_connected {
+                    if newly_connected && !was_targeting {
                         let now = Instant::now();
                         if st.nord.nord.lat.abs() > 0.01 || st.nord.nord.lon.abs() > 0.01 {
-                            st.nord.fly_to(smooth_core::world_map::Region::for_coords(st.nord.nord.lat, st.nord.nord.lon), now);
+                            st.nord.fly_to_country(st.nord.nord.lat, st.nord.nord.lon, false, now);
                         }
-                        st.nord.trigger_pulse(now);
+                        st.nord.trigger_pulse(None, now);
                     }
                     self.dirty |= topic::NET;
                 }
@@ -3862,10 +3867,10 @@ impl App {
                 self.set_field(Some(Field::Vpn));
                 if self.st.nord.nord.state == os::nordvpn::State::Connected {
                     let now = Instant::now();
-                    if self.st.nord.nord.lat.abs() > 0.01 || self.st.nord.nord.lon.abs() > 0.01 {
-                        self.st.nord.fly_to(smooth_core::world_map::Region::for_coords(self.st.nord.nord.lat, self.st.nord.nord.lon), now);
+                    if self.st.nord.region.is_some() && (self.st.nord.nord.lat.abs() > 0.01 || self.st.nord.nord.lon.abs() > 0.01) {
+                        self.st.nord.fly_to_country(self.st.nord.nord.lat, self.st.nord.nord.lon, false, now);
                     }
-                    self.st.nord.trigger_pulse(now);
+                    self.st.nord.trigger_pulse(None, now);
                 }
                 self.later(Tick::Nord, 0);
             }
