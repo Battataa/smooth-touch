@@ -202,10 +202,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.pill.at_rest = AtRest::Nothing;
             return Some(vec![]);
         }
-        "home" | "player" => {
+        "home" | "player" | "player-liked" | "player-likes" => {
+            if name.starts_with("player-") {
+                if let Some(t) = &mut st.track {
+                    t.app = "Spotify.exe".into();
+                    st.liked = Some((t.title.clone(), name == "player-liked"));
+                }
+            }
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
             st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
-            if name == "player" {
+            if name.starts_with("player") {
                 What::Player
             } else {
                 What::Home
@@ -672,6 +678,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
                     "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 1.0, leaves: false }),
+                    "music-liked" => {
+                        let t = st.track.as_mut()?;
+                        (t.app, t.title, t.can_shuffle, t.can_repeat) = ("Spotify.exe".into(), "Northern Lights over the Old Harbour".into(), true, true);
+                        st.liked = Some((t.title.clone(), true));
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 1.0, leaves: false });
+                    }
                     "music-half" => {
                         sing(st);
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false, up: 0.4, leaves: false });
