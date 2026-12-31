@@ -28,42 +28,83 @@ pub struct Look {
     pub chat: Option<Chat>,
 }
 
+/// Something on the bar of servers, in the order it stands there: its place, counted from 1, and out of how many.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub place: u32,
+    pub of: u32,
+    /// `None`: a folder. It has a place like a server, and those in it are counted from 1 again.
+    pub server: Option<Server>,
+}
+/// Where a server is: its place on the bar, or that of its folder and then the place in there.
+type At = (u32, u32);
+
 /// The bar of servers. Discord builds only the part of it that is to be seen, so what was seen before is kept, each at its place.
 #[derive(Default)]
 pub struct Rail {
-    at: BTreeMap<u32, Server>,
+    at: BTreeMap<At, Server>,
     of: u32,
 }
 impl Rail {
-    /// What is to be seen now, each with its place, counted from 1, out of `of`. `open` is the server that is open.
-    pub fn see(&mut self, of: u32, mut seen: Vec<(u32, Server)>, open: &str) {
-        if seen.is_empty() {
+    /// What is to be seen now. `open` is the server that is open.
+    pub fn see(&mut self, seen: Vec<Item>, open: &str) {
+        if !seen.iter().any(|i| i.server.is_some()) {
             return;
         }
         // Discord of old says no places.
-        if of == 0 || seen.iter().any(|s| s.0 == 0) {
-            self.at.clear();
-            (1..).zip(&mut seen).for_each(|(n, s)| s.0 = n);
-        }
+        let placed = seen.iter().all(|i| i.place > 0 && i.of > 0);
+        let (of, seen) = if placed { self.places(seen) } else { (0, (1..).zip(seen.into_iter().filter_map(|i| i.server)).map(|(n, s)| ((n, 0), s)).collect()) };
         let old = std::mem::take(&mut self.at);
-        // Where those that are still there were before: whoever came or went moved the others along.
-        let moved: Vec<(u32, u32)> = old.iter().filter_map(|(p, o)| Some((*p, seen.iter().find(|s| s.1.name == o.name)?.0))).collect();
+        // Where those that are still there were before: whoever came or went moved the others along. One that went further was dragged,
+        // and says nothing about the others.
+        let far = of.abs_diff(self.of).max(1);
+        let moved: Vec<(At, At)> = old.iter().filter_map(|(p, o)| Some((*p, seen.iter().find(|s| s.1.name == o.name)?.0))).collect();
         // None of them, and another number: that is another account.
-        if !moved.is_empty() || self.of == of {
+        if placed && (!moved.is_empty() || self.of == of) {
             for (p, mut s) in old {
                 if seen.iter().any(|n| n.1.name == s.name) {
                     continue;
                 }
-                let by = moved.iter().min_by_key(|m| m.0.abs_diff(p)).map_or(0, |m| m.1 as i64 - m.0 as i64);
-                let Ok(to) = u32::try_from(p as i64 + by) else { continue };
-                if (1..=of).contains(&to) {
+                let near = moved.iter().filter(|(a, b)| (a.1 == 0) == (b.1 == 0) && a.0.abs_diff(b.0) <= far).min_by_key(|m| m.0 .0.abs_diff(p.0));
+                let to = near.map_or(p.0 as i64, |m| p.0 as i64 + m.1 .0 as i64 - m.0 .0 as i64);
+                if (1..=of as i64).contains(&to) {
                     s.here = s.name == open;
-                    self.at.insert(to, s);
+                    self.at.insert((to as u32, p.1), s);
                 }
             }
         }
         self.at.extend(seen);
         self.of = of;
+    }
+    /// How long the bar is, and where each server on it is.
+    fn places(&self, seen: Vec<Item>) -> (u32, Vec<(At, Server)>) {
+        // Those at the top may be in a folder that is out of sight already. Then they do not go on in what follows them.
+        let first = seen.windows(2).position(|w| w[1].place != w[0].place + 1 || w[1].of != w[0].of || w[0].server.is_none()).map_or(seen.len(), |i| i + 1);
+        let after = seen.get(first).filter(|_| seen[first - 1].server.is_some());
+        let known = |n: &str| self.at.iter().find(|(_, s)| s.name == n).map(|(at, _)| *at);
+        let name = |i: &Item| i.server.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        // Its place, and what is expected next within it, out of how many.
+        let mut folder: Option<(u32, u32, u32)> = match after {
+            Some(a) => Some((a.place - 1, seen[0].place, seen[0].of)),
+            None if seen[0].server.is_some() && self.of > 0 && seen[0].of != self.of => known(&name(&seen[0])).filter(|at| at.1 > 0).map(|at| (at.0, seen[0].place, seen[0].of)),
+            None => None,
+        };
+        let (mut of, mut out) = (0, vec![]);
+        for i in seen {
+            let inside = folder.filter(|(_, next, n)| i.place == *next && (*n == 0 || i.of == *n));
+            match (i.server, inside) {
+                (None, _) => (folder, of) = (Some((i.place, 1, 0)), i.of),
+                (Some(s), Some((f, next, _))) => {
+                    out.push(((f, next), s));
+                    folder = Some((f, next + 1, i.of));
+                }
+                (Some(s), None) => {
+                    out.push(((i.place, 0), s));
+                    (folder, of) = (None, i.of);
+                }
+            }
+        }
+        (if of == 0 { self.of } else { of }, out)
     }
     pub fn all(&self) -> Vec<Server> {
         self.at.values().cloned().collect()
@@ -231,31 +272,64 @@ mod tests {
         assert_eq!((f(false, false), f(true, false), f(false, true)), (Some((false, false)), Some((true, false)), Some((true, true))));
         assert_eq!((saved(""), saved("{}"), saved(r#"{"libdiscord.voice.self_mute_deaf":"{"}"#)), (None, None, None));
     }
+    fn names(r: &Rail) -> String {
+        r.all().iter().map(|s| s.name.clone()).collect()
+    }
     #[test]
     fn servers_stay_in_order_when_they_scroll_out_of_sight() {
-        let v = |from: u32, names: &str| names.chars().zip(from..).map(|(c, p)| (p, Server { name: c.into(), ..Default::default() })).collect::<Vec<_>>();
-        let names = |r: &Rail| r.all().iter().map(|s| s.name.clone()).collect::<String>();
+        let v = |of: u32, from: u32, names: &str| names.chars().zip(from..).map(|(c, place)| Item { place, of, server: Some(Server { name: c.into(), ..Default::default() }) }).collect::<Vec<_>>();
         let mut r = Rail::default();
-        r.see(8, v(1, "abc"), "");
-        r.see(8, v(6, "fgh"), "a");
+        r.see(v(8, 1, "abc"), "");
+        r.see(v(8, 6, "fgh"), "a");
         assert_eq!(names(&r), "abcfgh", "those between were never seen");
         assert!(r.all()[0].here);
-        r.see(8, v(3, "cdef"), "d");
+        r.see(v(8, 3, "cdef"), "d");
         assert_eq!(names(&r), "abcdefgh");
         assert!(!r.all()[0].here);
-        r.see(8, vec![], "");
+        r.see(vec![], "");
         assert_eq!(names(&r), "abcdefgh", "a page without the bar says nothing");
         // One is new at the top, and then one of those out of sight is gone.
-        r.see(9, v(1, "xab"), "");
+        r.see(v(9, 1, "xab"), "");
         assert_eq!(names(&r), "xabcdefgh");
-        r.see(8, v(5, "efgh"), "");
-        r.see(8, v(1, "xacd"), "");
+        r.see(v(8, 5, "efgh"), "");
+        r.see(v(8, 1, "xacd"), "");
         assert_eq!(names(&r), "xacdefgh");
-        r.see(3, v(1, "pq"), "");
+        r.see(v(3, 1, "pq"), "");
         assert_eq!(names(&r), "pq", "another account");
-        r.see(0, v(0, "ab"), "");
-        r.see(0, v(0, "bc"), "");
+        r.see(v(0, 0, "a").into_iter().chain(v(0, 0, "b")).collect(), "");
+        r.see(v(0, 0, "b").into_iter().chain(v(0, 0, "c")).collect(), "");
         assert_eq!(names(&r), "bc", "without places only what is to be seen");
+    }
+    /// A bar of 33 with an open folder at 25, 32 and 33, of 1, 4 and 6 servers.
+    #[test]
+    fn servers_in_folders_stay_with_their_folder() {
+        let mut bar = vec![];
+        for place in 1..=33 {
+            let inside = match place {
+                25 => 1,
+                32 => 4,
+                33 => 6,
+                _ => 0,
+            };
+            let server = |name: String| Some(Server { name, ..Default::default() });
+            bar.push(Item { place, of: 33, server: if inside == 0 { server(format!("{place} ")) } else { None } });
+            bar.extend((1..=inside).map(|n| Item { place: n, of: inside, server: server(format!("{place}.{n} ")) }));
+        }
+        let all: String = bar.iter().filter_map(|i| Some(i.server.as_ref()?.name.clone())).collect();
+        let at = |n: usize| bar[n..(n + 19).min(bar.len())].to_vec();
+        // Down, up, by leaps, and from the middle, wherever the part in sight begins: also within a folder.
+        let ways: [Vec<usize>; 5] = [(0..bar.len() - 3).collect(), (0..bar.len() - 3).rev().collect(), vec![0, 13, 25, 0], vec![0, 27, 12, 25], (20..bar.len() - 3).chain((0..20).rev()).collect()];
+        for way in ways {
+            let mut r = Rail::default();
+            way.iter().for_each(|n| r.see(at(*n), ""));
+            assert_eq!(names(&r), all, "{way:?}");
+        }
+        // One that is closed now keeps what is known of it.
+        let mut r = Rail::default();
+        r.see(bar.clone(), "");
+        bar.retain(|i| i.of != 4);
+        r.see(bar[20..].to_vec(), "");
+        assert_eq!(names(&r), all);
     }
     #[test]
     fn the_newest_chat_is_first_and_there_once() {

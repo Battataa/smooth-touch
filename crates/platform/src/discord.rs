@@ -3,7 +3,7 @@
 use crate::image::Pixels;
 use crate::util::process_path;
 use crate::{wins, Post};
-use smooth_core::discord::{self, Chat, Look, Rail, Voice};
+use smooth_core::discord::{self, Chat, Item, Look, Rail, Voice};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const MUTE: &str = "user-panel-mute";
 const DEAFEN: &str = "user-panel-deafen";
 const SERVER: &str = "rail-guild";
+const FOLDER: &str = "rail-folder";
 const CHANNEL: &str = "sidebar-channel";
 const CALL: &str = "rtc-channel";
 const LEAVE: &str = "rtc-disconnect";
@@ -182,10 +183,9 @@ pub fn start(post: Post<Answer>) -> Sender<Cmd> {
                 let open = discord::title(&titled).map_or("", |t| t.1);
                 if let Some(b) = bar.first() {
                     spot = Spot::new(b.0.clone(), window);
-                    sight = bar.iter().map(|b| b.3.name.clone()).collect();
+                    sight = bar.iter().filter_map(|b| Some(b.1.server.as_ref()?.name.clone())).collect();
                 }
-                let of = bar.first().map_or(0, |b| b.2);
-                rail.see(of, bar.into_iter().map(|b| (b.1, b.3)).collect(), open);
+                rail.see(bar.into_iter().map(|b| b.1).collect(), open);
                 last.servers = rail.all();
                 if let Some(c) = last.chat.as_ref().filter(|c| !c.server.is_empty()) {
                     ways.insert(c.server.clone(), c.path.clone());
@@ -364,14 +364,14 @@ fn look(ui: &IUIAutomation, window: HWND, known: &mut Option<Known>, all: Option
     }
     l
 }
-/// The servers in sight, each with its place and how many there are.
-type Bar = Vec<(IUIAutomationElement, u32, u32, discord::Server)>;
+/// The servers and folders in sight.
+type Bar = Vec<(IUIAutomationElement, Item)>;
 type Lists = (Bar, Option<String>, Option<Chat>);
 /// Everything in one question, with the answers along with it.
 fn lists(ui: &IUIAutomation, window: HWND) -> Result<Lists> {
     unsafe {
-        let ids = [SERVER, CHANNEL, CALL].iter().map(|id| ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(*id))).collect::<Result<Vec<_>>>()?;
-        let any = ui.CreateOrCondition(&ui.CreateOrCondition(&ids[0], &ids[1])?, &ids[2])?;
+        let ids = [SERVER, CHANNEL, CALL, FOLDER].iter().map(|id| ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(*id))).collect::<Result<Vec<_>>>()?;
+        let any = ui.CreateOrCondition(&ui.CreateOrCondition(&ids[0], &ids[1])?, &ui.CreateOrCondition(&ids[2], &ids[3])?)?;
         let ask = ui.CreateCacheRequest()?;
         for p in [UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_ValueValuePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_PositionInSetPropertyId, UIA_SizeOfSetPropertyId] {
             ask.AddProperty(p)?;
@@ -384,11 +384,12 @@ fn lists(ui: &IUIAutomation, window: HWND) -> Result<Lists> {
             let e = found.GetElement(i)?;
             let name = e.CachedName()?.to_string();
             match e.CachedAutomationId()?.to_string().as_str() {
-                SERVER => {
+                id @ (SERVER | FOLDER) => {
                     let number = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| i32::try_from(&v).ok()).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
                     let here = e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
                     let (place, of) = (number(UIA_PositionInSetPropertyId), number(UIA_SizeOfSetPropertyId));
-                    servers.push((e, place, of, discord::server(&name, here)));
+                    let server = (id == SERVER).then(|| discord::server(&name, here));
+                    servers.push((e, Item { place, of, server }));
                 }
                 CALL => call = Some(name),
                 _ => {
@@ -472,8 +473,8 @@ mod tests {
                     l.deaf,
                     l.call.is_some(),
                     bar.len(),
-                    bar.iter().filter(|s| s.3.unread).count(),
-                    bar.iter().filter(|s| s.3.here).count(),
+                    bar.iter().filter(|b| b.1.server.as_ref().is_some_and(|s| s.unread)).count(),
+                    bar.iter().filter(|b| b.1.server.as_ref().is_some_and(|s| s.here)).count(),
                     l.chat.is_some()
                 );
             }
