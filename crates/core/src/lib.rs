@@ -13,6 +13,7 @@ pub mod config;
 pub mod convert;
 pub mod copilot;
 pub mod date;
+pub mod discord;
 pub mod download;
 pub mod downloads;
 pub mod edit;

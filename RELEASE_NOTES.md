@@ -4,6 +4,7 @@
 
 - **The music pill can stay when the bar hides**: "Keep the pill while music plays", under Settings → Bar. It goes away with the music, and in full screen. Off at first.
 - **Alt+Tab as 3D cards**: Settings → Alt+Tab → Look of Alt+Tab. Turn them with Tab, the arrow keys or the mouse wheel, or click one. The grid stays the standard.
+- **Discord on the bar**: mute, deafen and leave the call from a pill of its own, open recent chats and servers, and write an answer that is put into Discord's message field for you to send. Turn it on under Settings → Steam and network → Discord. It reads Discord's own window, so it needs no account, and is there while Discord runs.
 - **Alt+Tab without its background**: turn off "Background of Alt+Tab", under Settings → Alt+Tab, and only the windows are shown. Works with the grid and the cards.
 
 ### Fixed

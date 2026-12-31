@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod discord;
 pub mod home;
 pub mod island;
 pub mod marks;
@@ -48,6 +49,8 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const STEAM: u32 = 1 << 30;
+    /// All are taken, so it shares one.
+    pub const DISCORD: u32 = STEAM;
     pub const T3CHAT: u32 = 1 << 31;
     pub const PERIPHERALS: u32 = POWER;
     pub const MEMORY: u32 = 1 << 25;
@@ -117,6 +120,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
         What::Island(I::Steam) => STEAM | ICONS,
         What::Widget(I::Steam) => STEAM | ICONS | VIEW,
+        What::Island(I::Discord) => DISCORD | ICONS,
+        What::Widget(I::Discord) => DISCORD | NOTES | ICONS | EDIT | VIEW,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
@@ -367,7 +372,7 @@ pub fn draw_all(ui: &mut Ui, w: &What) {
 pub const PANEL: f32 = 400.0;
 /// Whether an island has several buttons, each with a panel of its own.
 pub fn has_buttons(st: &State, monitor: isize, i: Island) -> bool {
-    i == Island::Status || st.stats_on(monitor).first() == Some(&i)
+    matches!(i, Island::Status | Island::Discord) || st.stats_on(monitor).first() == Some(&i)
 }
 /// Whether an island keeps its buttons in sight when it turns into a panel. On an upright bar none does, and the buttons,
 /// which stand below each other there, are part of its own picture.

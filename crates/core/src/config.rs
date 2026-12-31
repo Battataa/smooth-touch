@@ -262,6 +262,8 @@ pub enum Island {
     Custom,
     /// The games, and what Steam downloads.
     Steam,
+    /// Its voice buttons, chats and servers.
+    Discord,
 }
 
 impl Island {
@@ -284,6 +286,7 @@ impl Island {
         Island::ShowDesktop,
         Island::Custom,
         Island::Steam,
+        Island::Discord,
     ];
     /// Those that measure the computer.
     pub fn measures(self) -> bool {

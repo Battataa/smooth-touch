@@ -544,6 +544,35 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Steam)
         }
+        "discord" | "discord-few" | "discord-off" | "discord-reply" | "discord-muted" | "discord-bar" => {
+            use smooth_core::discord::{server, Chat};
+            let chat = |id: u64, name: &str, server: &str| Chat { path: format!("/channels/@me/{id}"), name: name.into(), server: server.into() };
+            let l = &mut st.discord.look;
+            (l.there, l.muted, l.deaf, l.call) = (name != "discord-off", Some(name == "discord-muted"), Some(name == "discord-muted"), Some("Lounge".into()));
+            l.servers =
+                ["Unread messages, Tea and biscuits", "3 mentions, Garden club", "Film night", "Unread messages, Lantern Road", "Chess"].iter().enumerate().map(|(i, s)| server(s, i == 2)).collect();
+            st.discord.recent = vec![chat(1, "#evening-chat", "Film night"), chat(2, "@Robin", ""), chat(3, "#seeds", "Garden club")];
+            for (i, (title, body)) in [("Robin", "are you coming online later?"), ("Alex (#seeds, Spring)", "the tomatoes are up")].into_iter().enumerate() {
+                let n = os::notify::Note { id: 900 + i as u32, app: "Discord".into(), title: title.into(), body: body.into(), ..st.notes[0].clone() };
+                st.notes.push(n);
+            }
+            if name == "discord-few" {
+                st.notes.clear();
+                st.discord.recent.clear();
+                (st.discord.look.call, st.discord.look.servers) = (None, vec![]);
+            }
+            if name == "discord-reply" {
+                st.discord.reply = Some(Reply { name: "Robin".into(), to: ReplyTo::Note(900) });
+                st.field = Some(Field::Reply);
+                st.drafts.insert(Field::Reply, TextBox::new("In ten minutes"));
+            }
+            st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai | Island::Steam | Island::Discord));
+            st.cfg.bar.order.insert(0, Island::Discord);
+            if name == "discord-bar" {
+                return Some(vec![]);
+            }
+            What::Widget(Island::Discord)
+        }
         "menu-steam-status" => {
             games(st);
             What::Menu(Menu::Status)

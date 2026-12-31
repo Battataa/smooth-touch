@@ -241,6 +241,25 @@ pub enum Tab {
     Lyrics,
 }
 
+/// Who an answer on Discord is for: whoever a notification is from, or a chat.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReplyTo {
+    Note(u32),
+    Chat(String),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub name: String,
+    pub to: ReplyTo,
+}
+#[derive(Default)]
+pub struct Discord {
+    pub look: smooth_core::discord::Look,
+    /// The chats that were open, the last one first. They are not written down anywhere.
+    pub recent: Vec<smooth_core::discord::Chat>,
+    pub reply: Option<Reply>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -249,6 +268,8 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
+    /// An answer to somebody on Discord.
+    Reply,
     Town,
     Github,
     Calendar,
@@ -487,6 +508,14 @@ pub enum Act {
     Terminal(bool),
     Url(String),
     SteamHold(bool),
+    DiscordMute(bool),
+    DiscordDeafen(bool),
+    DiscordLeave,
+    /// The server with that name, and the chat with that path.
+    DiscordServer(String),
+    DiscordChat(String),
+    /// Write to somebody there, or do not.
+    DiscordReply(Option<Reply>),
     /// Its downloads, in the window it has open if there is one.
     Downloads,
     Reveal(String),
@@ -912,6 +941,7 @@ pub struct State {
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
     pub steam: smooth_core::steam::Library,
+    pub discord: Discord,
     /// The games that are being played.
     pub playing: Vec<String>,
     /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
@@ -1146,6 +1176,7 @@ impl State {
             recent: vec![],
             timer: None,
             steam: Default::default(),
+            discord: Default::default(),
             steam_status: None,
             playing: vec![],
             lifted: None,

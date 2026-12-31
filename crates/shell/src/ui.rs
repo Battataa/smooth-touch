@@ -111,6 +111,8 @@ pub mod g {
     pub const GAME: char = '\u{E7FC}';
     pub const STOP: char = '\u{E71A}';
     pub const SEND: char = '\u{E724}';
+    pub const CHAT: char = '\u{E8BD}';
+    pub const HANG_UP: char = '\u{E778}';
     pub const ATTACH: char = '\u{E723}';
     pub const SPARKLE: char = '\u{E734}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];

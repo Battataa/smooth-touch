@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, discord, media, net, notify, power, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -875,6 +875,36 @@ impl App {
                 self.cancel(Tick::Download);
                 self.after(Tick::Download, 2000);
             }
+            Act::DiscordMute(on) => {
+                // Shown at once; what Discord says next is what counts.
+                self.st.discord.look.muted = Some(on);
+                self.discord(discord::Cmd::Mute(on));
+            }
+            Act::DiscordDeafen(on) => {
+                self.st.discord.look.deaf = Some(on);
+                self.discord(discord::Cmd::Deafen(on));
+            }
+            Act::DiscordLeave => self.discord(discord::Cmd::Leave),
+            Act::DiscordServer(name) => {
+                self.expect();
+                self.close(false);
+                self.discord(discord::Cmd::Server(name));
+            }
+            Act::DiscordChat(path) => {
+                if let Some(l) = smooth_core::discord::link(&path) {
+                    self.expect();
+                    self.close(false);
+                    util::thread("open", move || {
+                        util::open(&l);
+                    });
+                }
+            }
+            Act::DiscordReply(to) => {
+                self.st.drafts.insert(Field::Reply, TextBox::default());
+                self.st.discord.reply = to;
+                self.set_field(self.st.discord.reply.is_some().then_some(Field::Reply));
+                self.dirty |= topic::DISCORD | topic::EDIT;
+            }
             Act::Downloads => {
                 // Steam takes a moment to answer a link, but its window can come at once.
                 let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
@@ -1329,6 +1359,20 @@ impl App {
                 }
             }
             Field::Name | Field::Words | Field::Engine | Field::AccentHex | Field::Github => self.set_field(None),
+            Field::Reply => {
+                if text.is_empty() {
+                    return;
+                }
+                let Some(r) = self.st.discord.reply.take() else { return };
+                clear(self);
+                let at = self.keyboard();
+                match r.to {
+                    ReplyTo::Note(id) => self.act(Act::NoteOpen(id), at),
+                    ReplyTo::Chat(path) => self.act(Act::DiscordChat(path), at),
+                }
+                self.close(false);
+                self.discord(discord::Cmd::Write { to: r.name, text });
+            }
             Field::T3Chat => {
                 if self.st.t3_chat.sending {
                     return;

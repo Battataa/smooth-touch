@@ -1496,6 +1496,7 @@ impl App {
             What::Clips => Some(Field::Clips),
             What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
             What::Settings(_) => Some(Field::Find),
+            What::Widget(smooth_core::config::Island::Discord) if self.st.discord.reply.is_some() => Some(Field::Reply),
             _ => None,
         }
     }

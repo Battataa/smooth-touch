@@ -215,6 +215,8 @@ impl List<'_, '_, '_> {
             tr("Not enough room on this screen")
         } else if i == Island::Steam && self.ui.st.steam.exe.is_empty() {
             tr("Steam is not on this computer")
+        } else if i == Island::Discord && !self.ui.st.apps.iter().any(|a| a.name == "Discord") {
+            "Discord is not on this computer"
         } else {
             ""
         }
@@ -373,6 +375,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
         Island::Steam => "Steam",
+        Island::Discord => "Discord",
     }
 }
 
@@ -1139,6 +1142,9 @@ fn steam(l: &mut List) {
             l.button(&g.name, tr("Hidden from the Steam panel"), tr("Show again"), Act::Set(Rc::new(move |c| c.steam.hidden.retain(|x| *x != k))));
         }
     }
+    l.section("Discord");
+    let on = cfg.bar.zone(Island::Discord).is_some();
+    l.switch(island_name(Island::Discord), "Mute, deafen, chats and servers, while Discord is running", on, Act::Set(Rc::new(move |c| c.bar.put(Island::Discord, (!on).then_some(Zone::Middle)))));
     l.section(tr("Network"));
     let on = cfg.bar.zone(Island::Network).is_some();
     l.switch(island_name(Island::Network), "On the bar, how fast it is right now", on, Act::Set(Rc::new(move |c| c.bar.put(Island::Network, (!on).then_some(Zone::Middle)))));
