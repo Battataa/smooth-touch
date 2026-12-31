@@ -346,6 +346,8 @@ pub struct App {
     pub seeking: bool,
     /// The song Spotify was last asked about.
     asked_liked: Option<String>,
+    /// Since when Spotify is adding a song or taking it out. It comes to the front for a moment.
+    pub hearting: Option<Instant>,
     /// How large everything was when a slider was taken hold of.
     pub grab_scale: f32,
     /// The wheel where a whole swipe is one step.
@@ -585,6 +587,7 @@ impl App {
             turned: 0,
             seeking: false,
             asked_liked: None,
+            hearting: None,
             grab_scale: 1.0,
             steps: Default::default(),
             flipped: None,
@@ -1449,6 +1452,10 @@ impl App {
                     self.tray_foreground(false);
                     return;
                 }
+                // The keyboard is back in a moment, and what is open stays so.
+                if !on && self.hearting.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+                    return;
+                }
                 // The first click on an icon may bring its program forward; the second one still needs the icon.
                 if !on && self.tray_click.is_some() {
                     return;
@@ -1861,6 +1868,7 @@ impl App {
                 }
             }
             Msg::Liked((title, is)) => {
+                self.hearting = None;
                 let is = is.map(|on| (title.clone(), on));
                 if st.track.as_ref().is_some_and(|t| t.title == title) && st.liked != is {
                     st.liked = is;

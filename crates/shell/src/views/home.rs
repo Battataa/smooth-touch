@@ -336,12 +336,12 @@ fn media(ui: &mut Ui, r: Rect) {
 /// What the heart says.
 pub(super) fn like_label(on: bool) -> &'static str {
     if on {
-        "In your Liked Songs"
+        "Remove from Liked Songs"
     } else {
         "Add to Liked Songs"
     }
 }
-/// Adds the song to the liked ones, and says that it is one.
+/// Adds the song to the liked ones or takes it out, and says whether it is one.
 pub(super) fn like(ui: &mut Ui, r: Rect, on: bool, tint: smooth_core::color::Color) {
     ui.p.icon(if on { g::HEART_FULL } else { g::HEART }, r, 14.0, if on { tint } else { ui.c.text });
     let s = ui.spot(r, like_label(on), r.h / 2.0, Act::Media(smooth_platform::media::Cmd::Like));

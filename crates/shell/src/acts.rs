@@ -323,13 +323,13 @@ impl App {
             Act::CloseWindow(h) => self.close_window(h),
 
             Act::Media(media::Cmd::Like) => {
-                // One that is there already stays: on it, Spotify's button would open a menu.
-                if self.st.likes() == Some(false) {
+                if let Some(on) = self.st.likes() {
                     let title = self.st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
                     // Do not wait for Spotify. If it did not work, its answer takes it back.
-                    self.st.liked = Some((title.clone(), true));
+                    self.st.liked = Some((title.clone(), !on));
                     self.dirty |= topic::MEDIA;
-                    let _ = self.to.liked.send(liked::Cmd::Add(title));
+                    self.hearting = Some(Instant::now());
+                    let _ = self.to.liked.send(liked::Cmd::Set(title, !on));
                 }
             }
             Act::Media(c) => {
