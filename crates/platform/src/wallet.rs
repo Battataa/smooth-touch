@@ -289,19 +289,35 @@ fn scale_units(raw: u128, decimals: u32) -> f64 {
 // Solana RPC backend
 // ---------------------------------------------------------------------------
 
-const DEFAULT_SOL_RPC: &str = "https://api.mainnet-beta.solana.com";
+const DEFAULT_SOL_RPCS: &[&str] = &["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
+
+fn post_solana(custom_rpc: &str, body: &str) -> Option<String> {
+    if custom_rpc.starts_with("https://") {
+        if let Ok(r) = web::post_json(custom_rpc, body) {
+            return Some(r);
+        }
+    }
+    for &rpc in DEFAULT_SOL_RPCS {
+        if let Ok(r) = web::post_json(rpc, body) {
+            return Some(r);
+        }
+    }
+    None
+}
 
 const SOL_MINTS: &[(&str, &str, &str)] = &[
     ("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USDC", "USD Coin"),
     ("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "USDT", "Tether USD"),
     ("JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", "JUP", "Jupiter"),
     ("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "BONK", "Bonk"),
+    ("EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", "WIF", "dogwifhat"),
+    ("HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", "PYTH", "Pyth Network"),
+    ("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", "RAY", "Raydium"),
     ("mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "MSOL", "Marinade SOL"),
     ("J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", "JITOSOL", "Jito Staked SOL"),
 ];
 
 fn fetch_solana(w: &WalletAccount, prices: &HashMap<String, PriceInfo>) -> (Vec<TokenHolding>, Vec<TxItem>, WalletBalance) {
-    let rpc = if w.rpc.starts_with("https://") { w.rpc.as_str() } else { DEFAULT_SOL_RPC };
     let mut holdings = Vec::new();
     let mut activity = Vec::new();
     let mut ok = false;
@@ -309,7 +325,7 @@ fn fetch_solana(w: &WalletAccount, prices: &HashMap<String, PriceInfo>) -> (Vec<
 
     // 1. Native SOL balance.
     let req = json!({"jsonrpc":"2.0","id":1,"method":"getBalance","params":[w.address.trim()]}).to_string();
-    if let Ok(raw) = web::post_json(rpc, &req) {
+    if let Some(raw) = post_solana(&w.rpc, &req) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             if let Some(lamports) = v.pointer("/result/value").and_then(Value::as_u64) {
                 ok = true;
@@ -335,7 +351,7 @@ fn fetch_solana(w: &WalletAccount, prices: &HashMap<String, PriceInfo>) -> (Vec<
         "params":[w.address.trim(), {"programId":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"}, {"encoding":"jsonParsed"}]
     })
     .to_string();
-    if let Ok(raw) = web::post_json(rpc, &tok_req) {
+    if let Some(raw) = post_solana(&w.rpc, &tok_req) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             if let Some(arr) = v.pointer("/result/value").and_then(Value::as_array) {
                 for acc in arr {
@@ -365,7 +381,7 @@ fn fetch_solana(w: &WalletAccount, prices: &HashMap<String, PriceInfo>) -> (Vec<
 
     // 3. Recent signatures.
     let sig_req = json!({"jsonrpc":"2.0","id":3,"method":"getSignaturesForAddress","params":[w.address.trim(), {"limit":6}]}).to_string();
-    if let Ok(raw) = web::post_json(rpc, &sig_req) {
+    if let Some(raw) = post_solana(&w.rpc, &sig_req) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             if let Some(arr) = v.pointer("/result").and_then(Value::as_array) {
                 for s in arr {

@@ -811,6 +811,13 @@ impl App {
                 self.dirty |= topic::NET;
             }
         }
+        if self.panel() == Some(&What::Widget(Island::Wallet)) {
+            let (running, repaint) = self.st.wallet.step_anim(Instant::now());
+            vpn_anim |= running;
+            if repaint {
+                self.dirty |= topic::NET;
+            }
+        }
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -2291,8 +2298,14 @@ impl App {
                 }
             }
             Msg::WalletLoaded(portfolio) => {
+                let now = Instant::now();
+                let prev = st.wallet.portfolio.total(st.cfg.wallet.currency, st.cfg.wallet.active.as_deref()).0;
+                let shown = st.wallet.display_balance(prev, now);
                 st.wallet.loading = false;
                 st.wallet.portfolio = portfolio;
+                let next = st.wallet.portfolio.total(st.cfg.wallet.currency, st.cfg.wallet.active.as_deref()).0;
+                st.wallet.trigger_balance(shown, next, now);
+                st.wallet.trigger_reveal(now);
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Msg::SteamChanged => {
@@ -3937,8 +3950,14 @@ impl App {
                 self.dirty |= topic::VIEW | topic::PRIVACY;
             }
             What::Widget(Island::Wallet) => {
+                let now = Instant::now();
                 self.st.wallet.view = WalletView::Home;
                 self.st.wallet.adding = false;
+                let cur_tot = self.st.wallet.portfolio.total(self.st.cfg.wallet.currency, self.st.cfg.wallet.active.as_deref()).0;
+                if cur_tot > 0.01 {
+                    self.st.wallet.trigger_balance(cur_tot * 0.94, cur_tot, now);
+                }
+                self.st.wallet.trigger_reveal(now);
                 if self.st.cfg.wallet.wallets.is_empty() {
                     self.st.drafts.insert(Field::WalletName, TextBox::default());
                     self.st.drafts.insert(Field::WalletAddr, TextBox::default());

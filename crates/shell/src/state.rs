@@ -373,6 +373,18 @@ pub struct WalletState {
     pub adding: bool,
     pub draft_chain: smooth_core::config::WalletChain,
     pub draft_color: u32,
+    /// Finite 120 Hz balance morph (`bal_from -> bal_to`).
+    pub bal_from: f64,
+    pub bal_to: f64,
+    pub bal_since: Option<Instant>,
+    /// Finite 120 Hz sparkline left-to-right draw-in + subtle view reveal.
+    pub reveal_since: Option<Instant>,
+    /// Finite 120 Hz sliding tab underline (`0.0 = Tokens`, `1.0 = Activity`).
+    pub tab_from: f32,
+    pub tab_to: f32,
+    pub tab_since: Option<Instant>,
+    /// Guarantees one crisp final `t = 1.0` repaint when an animation completes.
+    pub settling: bool,
 }
 
 impl Default for WalletState {
@@ -385,6 +397,122 @@ impl Default for WalletState {
             adding: false,
             draft_chain: smooth_core::config::WalletChain::Solana,
             draft_color: 0x6366F1,
+            bal_from: 0.0,
+            bal_to: 0.0,
+            bal_since: None,
+            reveal_since: None,
+            tab_from: 0.0,
+            tab_to: 0.0,
+            tab_since: None,
+            settling: false,
+        }
+    }
+}
+
+impl WalletState {
+    pub const BAL_MS: f32 = 420.0;
+    pub const REVEAL_MS: f32 = 520.0;
+    pub const TAB_MS: f32 = 240.0;
+
+    fn ease(t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    pub fn display_balance(&self, target: f64, now: Instant) -> f64 {
+        let Some(since) = self.bal_since else { return target };
+        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0) / Self::BAL_MS;
+        if t >= 1.0 {
+            target
+        } else {
+            let e = Self::ease(t) as f64;
+            self.bal_from + (self.bal_to - self.bal_from) * e
+        }
+    }
+
+    pub fn reveal_progress(&self, now: Instant) -> f32 {
+        let Some(since) = self.reveal_since else { return 1.0 };
+        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0) / Self::REVEAL_MS;
+        Self::ease(t)
+    }
+
+    pub fn tab_progress(&self, now: Instant) -> f32 {
+        let target = if self.tab == WalletTab::Activity { 1.0 } else { 0.0 };
+        let Some(since) = self.tab_since else { return target };
+        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0) / Self::TAB_MS;
+        if t >= 1.0 {
+            self.tab_to
+        } else {
+            let e = Self::ease(t);
+            self.tab_from + (self.tab_to - self.tab_from) * e
+        }
+    }
+
+    pub fn trigger_balance(&mut self, from: f64, to: f64, now: Instant) {
+        if (to - from).abs() < 0.005 {
+            self.bal_from = to;
+            self.bal_to = to;
+            self.bal_since = None;
+            return;
+        }
+        self.bal_from = from;
+        self.bal_to = to;
+        self.bal_since = Some(now);
+        self.settling = false;
+    }
+
+    pub fn trigger_reveal(&mut self, now: Instant) {
+        self.reveal_since = Some(now);
+        self.settling = false;
+    }
+
+    pub fn trigger_tab(&mut self, next: WalletTab, now: Instant) {
+        let cur = self.tab_progress(now);
+        self.tab = next;
+        self.tab_from = cur;
+        self.tab_to = if next == WalletTab::Activity { 1.0 } else { 0.0 };
+        self.tab_since = Some(now);
+        self.settling = false;
+    }
+
+    /// Advances finite animations and returns `(keep_ticking, needs_repaint)`. 0% idle GPU once done.
+    pub fn step_anim(&mut self, now: Instant) -> (bool, bool) {
+        let mut active = false;
+        let mut finished = false;
+        if let Some(s) = self.bal_since {
+            if now.saturating_duration_since(s).as_secs_f32() * 1000.0 >= Self::BAL_MS {
+                self.bal_since = None;
+                self.bal_from = self.bal_to;
+                finished = true;
+            } else {
+                active = true;
+            }
+        }
+        if let Some(s) = self.reveal_since {
+            if now.saturating_duration_since(s).as_secs_f32() * 1000.0 >= Self::REVEAL_MS {
+                self.reveal_since = None;
+                finished = true;
+            } else {
+                active = true;
+            }
+        }
+        if let Some(s) = self.tab_since {
+            if now.saturating_duration_since(s).as_secs_f32() * 1000.0 >= Self::TAB_MS {
+                self.tab_since = None;
+                self.tab_from = self.tab_to;
+                finished = true;
+            } else {
+                active = true;
+            }
+        }
+        if active {
+            self.settling = false;
+            (true, true)
+        } else if finished || self.settling {
+            self.settling = false;
+            (false, true)
+        } else {
+            (false, false)
         }
     }
 }

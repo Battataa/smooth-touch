@@ -1367,26 +1367,35 @@ impl App {
                 self.dirty |= topic::VIEW | topic::PRIVACY;
             }
             Act::WalletView(v) => {
+                let now = Instant::now();
                 self.st.wallet.view = v;
                 self.st.wallet.adding = false;
+                self.st.wallet.trigger_reveal(now);
                 self.set_field(None);
                 self.dirty |= topic::VIEW | topic::NET | topic::EDIT;
             }
             Act::WalletTab(tab) => {
-                self.st.wallet.tab = tab;
+                self.st.wallet.trigger_tab(tab, Instant::now());
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Act::WalletRefresh => {
                 self.st.wallet.loading = true;
+                self.st.wallet.trigger_reveal(Instant::now());
                 crate::jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), true);
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Act::WalletDiscrete => {
                 self.set(|c| c.wallet.discrete ^= true);
+                self.st.wallet.trigger_reveal(Instant::now());
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Act::WalletCurrency => {
+                let now = Instant::now();
+                let prev = self.st.wallet.portfolio.total(self.st.cfg.wallet.currency, self.st.cfg.wallet.active.as_deref()).0;
+                let shown = self.st.wallet.display_balance(prev, now);
                 self.set(|c| c.wallet.currency = c.wallet.currency.toggle());
+                let next = self.st.wallet.portfolio.total(self.st.cfg.wallet.currency, self.st.cfg.wallet.active.as_deref()).0;
+                self.st.wallet.trigger_balance(shown, next, now);
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Act::WalletShowBalance => {
@@ -1394,7 +1403,13 @@ impl App {
                 self.dirty |= topic::VIEW | topic::NET;
             }
             Act::WalletSelect(id) => {
+                let now = Instant::now();
+                let prev = self.st.wallet.portfolio.total(self.st.cfg.wallet.currency, self.st.cfg.wallet.active.as_deref()).0;
+                let shown = self.st.wallet.display_balance(prev, now);
                 self.set(|c| c.wallet.active = id.clone());
+                let next = self.st.wallet.portfolio.total(self.st.cfg.wallet.currency, self.st.cfg.wallet.active.as_deref()).0;
+                self.st.wallet.trigger_balance(shown, next, now);
+                self.st.wallet.trigger_reveal(now);
                 if self.st.wallet.view == WalletView::Wallets {
                     self.st.wallet.view = WalletView::Home;
                 }
