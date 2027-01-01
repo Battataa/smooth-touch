@@ -1193,10 +1193,17 @@ impl App {
             Act::NordProxyApply => {
                 let server = self.st.draft(Field::ProxyServer).trim().to_string();
                 let bypass = self.st.draft(Field::ProxyBypass).trim().to_string();
-                let enable = !server.is_empty();
+                let clean = smooth_platform::nordvpn::parse_proxy_input(&server);
+                let enable = !clean.is_empty();
+                if enable && !smooth_platform::nordvpn::validate_proxy_server(&clean) {
+                    self.say(tr("That did not work"), "host:port or socks5://host:port");
+                    return;
+                }
                 let pref = self.st.nord.preferred;
                 self.st.nord.nord.proxy.enabled = enable;
-                self.st.nord.nord.proxy.server = smooth_platform::nordvpn::parse_proxy_input(&server);
+                if enable {
+                    self.st.nord.nord.proxy.server = clean;
+                }
                 self.st.nord.nord.proxy.bypass = if bypass.is_empty() { smooth_platform::nordvpn::DEFAULT_PROXY_BYPASS.into() } else { bypass.clone() };
                 self.dirty |= topic::NET | topic::EDIT;
                 let link = self.link.clone();

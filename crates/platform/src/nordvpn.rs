@@ -9,15 +9,23 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
-use windows::core::{w, PCWSTR};
+use std::time::{Duration, Instant, SystemTime};
+use windows::core::{w, BOOL, BSTR, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, CREATE_NO_WINDOW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_InvokePatternId,
+    UIA_ValuePatternId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Provider {
@@ -48,11 +56,11 @@ impl Provider {
     }
 
     pub fn can_toggle(self) -> bool {
-        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::ProtonVpn | Provider::Tailscale | Provider::Windscribe)
     }
 
     pub fn can_pick_country(self) -> bool {
-        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::ProtonVpn | Provider::Tailscale | Provider::Windscribe)
     }
 }
 
@@ -486,14 +494,49 @@ fn scan_adapters() -> Vec<ActiveTunnel> {
     out
 }
 
-fn run_cli_output(exe: &Path, args: &[&str]) -> Option<String> {
-    let dir = exe.parent().unwrap_or_else(|| Path::new(r"C:\"));
-    let out = Command::new(exe).args(args).current_dir(dir).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
-    if out.status.success() || !out.stdout.is_empty() {
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        None
+fn sanitize_location(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('-') || s.chars().any(char::is_control) {
+        return None;
     }
+    Some(s)
+}
+
+fn run_cli_with_timeout(exe: &Path, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    let dir = exe.parent().unwrap_or_else(|| Path::new(r"C:\"));
+    let mut child = Command::new(exe).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => break None,
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    let st = status?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Some((st.success(), text))
+}
+
+fn run_cli_output(exe: &Path, args: &[&str]) -> Option<String> {
+    let (ok, text) = run_cli_with_timeout(exe, args, Duration::from_millis(3500))?;
+    (ok || !text.is_empty()).then_some(text)
+}
+
+fn run_cli_ok(exe: &Path, args: &[&str]) -> bool {
+    run_cli_with_timeout(exe, args, Duration::from_millis(4500)).is_some_and(|(ok, _)| ok)
 }
 
 fn spawn_detached(exe: &Path, args: &[&str]) -> bool {
@@ -794,39 +837,130 @@ fn read_tailscale(out: &mut Nord) {
 }
 
 // ---------------------------------------------------------------------------
-// Windscribe backend
+// Windscribe backend (supports both 2.26.9+ and legacy CLI output formats)
 // ---------------------------------------------------------------------------
 
-fn parse_windscribe_status(text: &str) -> (State, String, String) {
+struct WindscribeLocations {
+    countries: Vec<Country>,
+    city_to_country: HashMap<String, String>,
+}
+
+fn normalize_windscribe_region(region: &str) -> &str {
+    let r = region.trim();
+    let low = r.to_ascii_lowercase();
+    if low.starts_with("us ") || low == "us" {
+        "United States"
+    } else if low.starts_with("canada ") {
+        "Canada"
+    } else if low.starts_with("uk ") || low == "uk" {
+        "United Kingdom"
+    } else if low.starts_with("germany ") {
+        "Germany"
+    } else if low.starts_with("france ") {
+        "France"
+    } else {
+        r
+    }
+}
+
+fn parse_windscribe_locations(text: &str) -> WindscribeLocations {
+    let mut country_map: BTreeMap<String, Country> = BTreeMap::new();
+    let mut city_to_country: HashMap<String, String> = HashMap::new();
+
     for line in text.lines() {
         let l = line.trim();
+        if l.is_empty() || !l.contains(" - ") {
+            continue;
+        }
         let low = l.to_ascii_lowercase();
-        if let Some(rest) = low.strip_prefix("connect state:") {
-            let val = l[l.len() - rest.len()..].trim();
-            let vlow = val.to_ascii_lowercase();
-            if let Some(after) = vlow.strip_prefix("connected:") {
-                let loc = val[val.len() - after.len()..].trim();
-                let (a, b) = loc.split_once('-').map_or((loc, ""), |(x, y)| (x.trim(), y.trim()));
-                return (State::Connected, a.to_string(), b.to_string());
-            }
-            if vlow.starts_with("connected") {
-                return (State::Connected, String::new(), String::new());
-            }
-            if vlow.starts_with("connecting") {
-                return (State::Connecting, String::new(), String::new());
+        if low.contains("(pro)") || low.contains("(disabled)") || low.contains("(offline)") {
+            continue;
+        }
+        let mut parts = l.split(" - ");
+        let Some(region_raw) = parts.next() else { continue };
+        let Some(city_raw) = parts.next() else { continue };
+        let cname = normalize_windscribe_region(region_raw);
+        let city = city_raw.split('(').next().unwrap_or(city_raw).trim();
+        if let Some(c) = find_country(cname) {
+            country_map.entry(c.name.clone()).or_insert_with(|| c.clone());
+            if !city.is_empty() {
+                city_to_country.entry(city.to_ascii_lowercase()).or_insert_with(|| c.name.clone());
             }
         }
     }
-    (State::Disconnected, String::new(), String::new())
+    WindscribeLocations { countries: country_map.into_values().collect(), city_to_country }
+}
+
+fn windscribe_locations() -> &'static WindscribeLocations {
+    static CACHE: OnceLock<WindscribeLocations> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        if let Some(cli) = windscribe_cli() {
+            if let Some(raw) = run_cli_output(&cli, &["locations"]) {
+                return parse_windscribe_locations(&raw);
+            }
+        }
+        WindscribeLocations { countries: Vec::new(), city_to_country: HashMap::new() }
+    })
+}
+
+fn parse_windscribe_status(text: &str) -> (State, String, String, String) {
+    let mut state = State::Disconnected;
+    let mut loc_a = String::new();
+    let mut loc_b = String::new();
+    let mut proto = String::new();
+
+    for line in text.lines() {
+        let l = line.trim();
+        let low = l.to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("protocol:") {
+            let p = l[l.len() - rest.len()..].trim();
+            proto = p.split(':').next().unwrap_or(p).trim().to_string();
+        } else if let Some(rest) = low.strip_prefix("connection:") {
+            let val = l[l.len() - rest.len()..].trim();
+            let vlow = val.to_ascii_lowercase();
+            if let Some(after) = vlow.strip_prefix("connected to ") {
+                state = State::Connected;
+                let loc = val[val.len() - after.len()..].trim();
+                let (a, b) = loc.split_once('-').map_or((loc, ""), |(x, y)| (x.trim(), y.trim()));
+                (loc_a, loc_b) = (a.to_string(), b.to_string());
+            } else if vlow.starts_with("connected") {
+                state = State::Connected;
+            } else if vlow.starts_with("connecting") {
+                state = State::Connecting;
+            }
+        } else if let Some(rest) = low.strip_prefix("connect state:") {
+            let val = l[l.len() - rest.len()..].trim();
+            let vlow = val.to_ascii_lowercase();
+            if let Some(after) = vlow.strip_prefix("connected:") {
+                state = State::Connected;
+                let loc = val[val.len() - after.len()..].trim();
+                let (a, b) = loc.split_once('-').map_or((loc, ""), |(x, y)| (x.trim(), y.trim()));
+                (loc_a, loc_b) = (a.to_string(), b.to_string());
+            } else if vlow.starts_with("connected") {
+                state = State::Connected;
+            } else if vlow.starts_with("connecting") {
+                state = State::Connecting;
+            }
+        }
+    }
+    (state, loc_a, loc_b, proto)
 }
 
 fn read_windscribe(adapters: &[ActiveTunnel], out: &mut Nord) {
+    let locs = windscribe_locations();
+    if !locs.countries.is_empty() {
+        out.countries = locs.countries.clone();
+    }
     if let Some(cli) = windscribe_cli() {
         if let Some(text) = run_cli_output(&cli, &["status"]) {
-            let (state, loc_a, loc_b) = parse_windscribe_status(&text);
+            let (state, loc_a, loc_b, proto) = parse_windscribe_status(&text);
             out.state = state;
-            out.protocol = "WireGuard".into();
-            if let Some(c) = find_country(&loc_a).or_else(|| find_country(&loc_b)) {
+            out.protocol = if proto.is_empty() { "WireGuard".into() } else { proto };
+            let resolved = find_country(&loc_a)
+                .or_else(|| find_country(&loc_b))
+                .or_else(|| locs.city_to_country.get(&loc_a.to_ascii_lowercase()).and_then(|n| find_country(n)))
+                .or_else(|| locs.city_to_country.get(&loc_b.to_ascii_lowercase()).and_then(|n| find_country(n)));
+            if let Some(c) = resolved {
                 out.code = c.code.clone();
                 out.country = c.name.clone();
                 out.city = if loc_a.eq_ignore_ascii_case(&c.name) { loc_b } else { loc_a };
@@ -845,8 +979,122 @@ fn read_windscribe(adapters: &[ActiveTunnel], out: &mut Nord) {
 }
 
 // ---------------------------------------------------------------------------
-// Proton VPN backend (live state + country/IP from local logs + adapter)
+// Proton VPN backend (live logs + plug-and-play WinUI 3 UI Automation control)
 // ---------------------------------------------------------------------------
+
+fn find_proton_windows() -> Vec<HWND> {
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 {
+            if let Ok(proc) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                let mut buf = [0u16; 512];
+                let mut len = buf.len() as u32;
+                let ok = unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() };
+                let _ = unsafe { CloseHandle(proc) };
+                if ok {
+                    let path = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+                    if path.ends_with(r"\protonvpn.client.exe") || path.ends_with(r"\protonvpn.exe") {
+                        let out = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+                        out.push(hwnd);
+                    }
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut hwnds: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut hwnds as *mut Vec<HWND> as isize));
+    }
+    hwnds
+}
+
+fn uia_find_by_id(uia: &IUIAutomation, root: &IUIAutomationElement, id: &str) -> Option<IUIAutomationElement> {
+    unsafe {
+        let cond = uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id)).ok()?;
+        root.FindFirst(TreeScope_Descendants, &cond).ok()
+    }
+}
+
+fn uia_invoke(elem: &IUIAutomationElement) -> bool {
+    unsafe { elem.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_ok_and(|p| p.Invoke().is_ok()) }
+}
+
+/// Invokes one of Proton VPN v4's official WinUI 3 AutomationIds silently (works even minimized to tray).
+fn proton_uia_invoke_any(ids: &[&str]) -> bool {
+    let hwnds = find_proton_windows();
+    if hwnds.is_empty() {
+        return false;
+    }
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let res = (|| -> bool {
+            let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
+            for hwnd in hwnds {
+                let Ok(root) = uia.ElementFromHandle(hwnd) else { continue };
+                for &id in ids {
+                    if let Some(elem) = uia_find_by_id(&uia, &root, id) {
+                        if uia_invoke(&elem) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })();
+        if com_ok {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+/// Plug-and-play country selection on Proton VPN v4 via `SearchTextBox` + `ConnectionItemsList`.
+fn proton_uia_connect_country(country: &str) -> bool {
+    let hwnds = find_proton_windows();
+    if hwnds.is_empty() {
+        return false;
+    }
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let res = (|| -> bool {
+            let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
+            for hwnd in hwnds {
+                let Ok(root) = uia.ElementFromHandle(hwnd) else { continue };
+                let Some(search) = uia_find_by_id(&uia, &root, "SearchTextBox") else { continue };
+                let Ok(val) = search.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { continue };
+                let _ = search.SetFocus();
+                if val.SetValue(&BSTR::from(country)).is_err() {
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(260));
+                if let Some(list) = uia_find_by_id(&uia, &root, "ConnectionItemsList") {
+                    if let Ok(cond) = uia.CreateTrueCondition() {
+                        if let Ok(all) = list.FindAll(TreeScope_Descendants, &cond) {
+                            let n = all.Length().unwrap_or(0);
+                            let needle = country.to_ascii_lowercase();
+                            for idx in 0..n {
+                                let Ok(item) = all.GetElement(idx) else { continue };
+                                let name = item.CurrentName().map(|b| b.to_string()).unwrap_or_default().to_ascii_lowercase();
+                                if (name.contains(&needle) || idx < 6) && uia_invoke(&item) {
+                                    let _ = val.SetValue(&BSTR::from(""));
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = val.SetValue(&BSTR::from(""));
+            }
+            false
+        })();
+        if com_ok {
+            CoUninitialize();
+        }
+        res
+    }
+}
 
 fn parse_proton_log_tail(text: &str) -> Option<(String, String)> {
     // Matches lines like `Connected to CH#42 (185.159.157.1)` or `Server: FR#105`
@@ -984,10 +1232,25 @@ pub fn read_proxy() -> Proxy {
     }
 }
 
+/// Validates WinINet `ProxyServer` syntax (`host:port` or `scheme=host:port;...`).
+pub fn validate_proxy_server(clean: &str) -> bool {
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    clean.split(';').all(|entry| {
+        let addr = entry.split_once('=').map_or(entry, |(_, rhs)| rhs);
+        let Some((host, port)) = addr.rsplit_once(':') else { return false };
+        !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0)
+    })
+}
+
 pub fn set_proxy(enabled: bool, server: &str, bypass: &str) -> bool {
     const SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
     let clean = parse_proxy_input(server);
-    let enable_val: u32 = u32::from(enabled && !clean.is_empty());
+    if enabled && !validate_proxy_server(&clean) {
+        return false;
+    }
+    let enable_val: u32 = u32::from(enabled);
     let bypass_val = if bypass.trim().is_empty() { DEFAULT_PROXY_BYPASS } else { bypass.trim() };
     unsafe {
         let mut key = HKEY::default();
@@ -995,10 +1258,13 @@ pub fn set_proxy(enabled: bool, server: &str, bypass: &str) -> bool {
             return false;
         }
         let mut ok = RegSetValueExW(key, w!("ProxyEnable"), Some(0), REG_DWORD, Some(&enable_val.to_le_bytes())).is_ok();
-        if !clean.is_empty() || !enabled {
+        // Preserve saved proxy server when merely toggling the system proxy off.
+        if !clean.is_empty() {
             ok &= reg_write_string(key, w!("ProxyServer"), &clean);
         }
-        ok &= reg_write_string(key, w!("ProxyOverride"), bypass_val);
+        if !bypass.trim().is_empty() || enabled {
+            ok &= reg_write_string(key, w!("ProxyOverride"), bypass_val);
+        }
         let _ = RegCloseKey(key);
         if ok {
             notify_wininet_proxy_change();
@@ -1074,6 +1340,7 @@ pub fn connect_quick_for(provider: Provider) -> bool {
     match provider {
         Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c"])),
         Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["connect"])),
+        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardConnectButton", "ConnectionCardChangeServerComponent"]) || open_app_for(Provider::ProtonVpn),
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", "best"])),
         Provider::Tailscale => {
             let Some(cli) = tailscale_cli() else { return false };
@@ -1088,21 +1355,27 @@ pub fn connect_quick_for(provider: Provider) -> bool {
 }
 
 pub fn connect_country_for(provider: Provider, country: &str) -> bool {
-    if country.trim().is_empty() {
+    let Some(clean_country) = sanitize_location(country) else {
         return connect_quick_for(provider);
-    }
+    };
     match provider {
-        Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c", "-g", country])),
+        Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c", "-g", clean_country])),
         Provider::Mullvad => {
             let Some(cli) = mullvad_cli() else { return false };
-            let code = find_country(country).map(|c| c.code.to_ascii_lowercase()).unwrap_or_else(|| country.to_ascii_lowercase());
-            let _ = run_cli_output(&cli, &["relay", "set", "location", &code]);
+            let code = find_country(clean_country).map(|c| c.code.to_ascii_lowercase()).unwrap_or_else(|| clean_country.to_ascii_lowercase());
+            let Some(safe_code) = sanitize_location(&code) else { return false };
+            if !run_cli_ok(&cli, &["relay", "set", "location", safe_code]) {
+                return false;
+            }
             spawn_detached(&cli, &["connect"])
         }
-        Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", country])),
+        Provider::ProtonVpn => {
+            proton_uia_connect_country(clean_country) || proton_uia_invoke_any(&["ConnectionCardChangeServerComponent", "ConnectionCardConnectButton"]) || open_app_for(Provider::ProtonVpn)
+        }
+        Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", clean_country])),
         Provider::Tailscale => {
             let Some(cli) = tailscale_cli() else { return false };
-            let Some(target) = find_tailscale_exit_target(country) else { return false };
+            let Some(target) = find_tailscale_exit_target(clean_country) else { return false };
             spawn_detached(&cli, &["set", &format!("--exit-node={target}")])
         }
         _ => open_app_for(provider),
@@ -1113,6 +1386,7 @@ pub fn disconnect_for(provider: Provider) -> bool {
     match provider {
         Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-d"])),
         Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
+        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardDisconnectButton", "ConnectionCardCancelButton"]) || open_app_for(Provider::ProtonVpn),
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
         Provider::Tailscale => tailscale_cli().is_some_and(|e| spawn_detached(&e, &["set", "--exit-node="])),
         _ => open_app_for(provider),
@@ -1179,7 +1453,15 @@ mod tests {
         assert_eq!((st, co.as_str(), ci.as_str(), srv.as_str(), ip.as_str()), (State::Connected, "Switzerland", "Zurich", "ch-zrh-wg-001", "185.213.154.10"));
 
         let ws = "Connect state: Connected: France - Paris\n";
-        assert_eq!(parse_windscribe_status(ws), (State::Connected, "France".into(), "Paris".into()));
+        assert_eq!(parse_windscribe_status(ws), (State::Connected, "France".into(), "Paris".into(), String::new()));
+
+        let ws_new = "Connection: Connected to Paris\nProtocol: WireGuard:443\n";
+        assert_eq!(parse_windscribe_status(ws_new), (State::Connected, "Paris".into(), String::new(), "WireGuard".into()));
+
+        let ws_locs = "France - Paris - Seine (10 Gbps)\nUS East - New York - Empire\nUS West - Seattle - Cobain (Pro)\nSpain - Madrid - Example (Disabled)\n";
+        let parsed = parse_windscribe_locations(ws_locs);
+        assert_eq!(parsed.countries.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(), vec!["FR", "US"]);
+        assert_eq!(parsed.city_to_country.get("paris").map(String::as_str), Some("France"));
 
         let pr = "2026-12-31 INFO Connected to CH#42 (185.159.157.1)";
         assert_eq!(parse_proton_log_tail(pr), Some(("CH".into(), "185.159.157.1".into())));
@@ -1190,12 +1472,20 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_proxy_urls_for_wininet() {
+    fn normalizes_proxy_urls_and_validates_inputs() {
         assert_eq!(parse_proxy_input("http://127.0.0.1:7890/"), "127.0.0.1:7890");
         assert_eq!(parse_proxy_input("https://proxy.corp:8080"), "proxy.corp:8080");
         assert_eq!(parse_proxy_input("socks5://127.0.0.1:1080"), "socks=127.0.0.1:1080");
         assert_eq!(parse_proxy_input("socks=127.0.0.1:1080"), "socks=127.0.0.1:1080");
         assert_eq!(parse_proxy_input(" 127.0.0.1:8080 "), "127.0.0.1:8080");
         assert_eq!(parse_proxy_input(""), "");
+        assert!(validate_proxy_server("127.0.0.1:7890"));
+        assert!(validate_proxy_server("socks=127.0.0.1:1080"));
+        assert!(!validate_proxy_server("127.0.0.1"));
+        assert!(!validate_proxy_server("127.0.0.1:0"));
+        assert!(!validate_proxy_server("bad host:8080"));
+        assert_eq!(sanitize_location("France"), Some("France"));
+        assert_eq!(sanitize_location("-c"), None);
+        assert_eq!(sanitize_location("FR\n--evil"), None);
     }
 }
