@@ -429,7 +429,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Motion => &["look.animations", "look.style", "look.speed", "look.press", "look.marquee"],
         Page::Music => &["home.media", "home.prefer_spotify", "home.in_quick", "home.new_songs", "pill.music", "pill.keys", "pill.progress", "pill.player", "pill.lyrics"],
-        Page::Steam => &["steam.only_downloads", "steam.favourites_only", "steam.recent", "steam.status", "bar.bits"],
+        Page::Steam => &["steam.only_downloads", "steam.favourites_only", "steam.recent", "steam.status", "bar.bits", "wallet.currency", "wallet.discrete", "wallet.show_balance"],
         Page::Devices => &["bar.mouse_battery"],
         Page::Bar => &[
             "bar.edge",
@@ -1794,6 +1794,8 @@ mod tests {
             "feeds.calendars",
             "ai.sources",
             "ai.accounts",
+            "wallet.active",
+            "wallet.wallets",
         ];
         let on_pages = reset(Page::About).1;
         let mut all: Vec<&str> = on_pages.iter().chain(&stays).copied().collect();

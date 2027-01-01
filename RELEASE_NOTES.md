@@ -1,3 +1,13 @@
+## New in 0.7.1-touch.1
+
+### New
+
+- **iPadOS-style Liquid Glass Touch Keyboard**: dock left, right, or bottom above the bar, drag freely with mouse or finger, long-press accents, built-in WinRT voice dictation, and smart tablet double-tap auto-open without scroll false positives.
+- **Multi-VPN and System Proxy island**: borderless Miller Natural Earth 50m world map, 150 vector country flags, mouse pan and zoom, 120 Hz finite animations, native Windows System Proxy editor, and multi-provider support (NordVPN, Mullvad, Windscribe, Tailscale, Proton VPN, WireGuard, and generic Windows tunnels).
+- **Apple-style Liquid Glass Watch-Only Wallet**: multi-chain public-address portfolio (Solana, Ethereum, Base, Arbitrum, Polygon, Optimism, Bitcoin), 1-click EUR/USD toggle, Privacy Mode, translucent glass passes, Direct2D sparkline, native ISO QR Receive card, and 120 Hz finite animations.
+- **Zero-Storage Password Manager island**: bridges official local CLIs (Proton Pass, NordPass, Dashlane, 1Password, Bitwarden, KeePassXC) with private Windows clipboard (excluded from Win+V, 20s auto-clear) plus an offline BCryptGenRandom password and passphrase generator.
+- **Tablet & Surface Pro extras**: Liquid Glass notifications, attached T3 Code AI chat drawer with dictation and screenshots, word-by-word synced lyrics, emoji picker in Start, BLE/HID/Xbox peripheral batteries, and native ARM64 EcoQoS optimizations.
+
 ## New in 0.7.1-light.1
 
 ### New

@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.1-touch.1
+
+### New
+
+- **iPadOS-style Liquid Glass Touch Keyboard**: dock left, right, or bottom, drag anywhere, long-press accents, WinRT dictation, and smart tablet double-tap auto-open.
+- **Multi-VPN & System Proxy island**: interactive Miller-projected Natural Earth 50m world map, 150 vector flags, mouse pan/zoom, 120 Hz animations, native Windows System Proxy editor, and multi-provider detection/control.
+- **Liquid Glass Watch-Only Multi-Chain Wallet**: Solana, Ethereum/L2, and Bitcoin public-address portfolio with EUR/USD toggle, Privacy Mode, luminous glass passes, Direct2D sparkline, and ISO QR Receive sheet.
+- **Zero-Storage Password Manager island**: official CLI bridge with private clipboard (hidden from Win+V, 20s auto-clear) and offline BCryptGenRandom generator.
+- **Tablet & Surface Pro extras**: attached T3 Code AI chat drawer, synced word-by-word lyrics, Start emoji picker, BLE/HID/Xbox device batteries, and ARM64 optimizations.
+
 ## 0.7.1-light.1
 
 ### New

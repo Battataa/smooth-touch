@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "RuslanAdyghe/smooth-liquid-glass";
+pub const REPO: &str = "Battataa/smooth-touch";
 /// The file of a release that is the program, for this processor. Older copies know the first name only.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "smooth-arm64.exe" } else { "smooth.exe" };
 /// Nothing this program has a reason to be bigger than.
@@ -13,16 +13,16 @@ pub const LARGEST: u64 = 64 << 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32, pub u32);
 impl Version {
-    /// `0.6.1-light.5`, also with a `v` in front: the version of Smooth, and which one of this edition it is. Without the end it is
+    /// `0.7.1-touch.1`, also with a `v` in front: the version of Smooth, and which one of this edition it is. Without the end it is
     /// that version of Smooth itself, which comes before all of ours. Anything else after it is none.
     pub fn parse(s: &str) -> Option<Version> {
         let number = |p: &str| p.parse::<u32>().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit()));
-        let (base, light) = match s.trim().trim_start_matches('v').split_once("-light.") {
+        let (base, touch) = match s.trim().trim_start_matches('v').split_once("-touch.") {
             Some((base, n)) => (base, number(n).filter(|n| *n > 0)?),
             None => (s.trim().trim_start_matches('v'), 0),
         };
         let mut n = base.split('.').map(number);
-        let v = Version(n.next()??, n.next()??, n.next()??, light);
+        let v = Version(n.next()??, n.next()??, n.next()??, touch);
         n.next().is_none().then_some(v)
     }
     /// The one that is running.
@@ -35,7 +35,7 @@ impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}.{}.{}", self.0, self.1, self.2)?;
         if self.3 > 0 {
-            write!(f, "-light.{}", self.3)?;
+            write!(f, "-touch.{}", self.3)?;
         }
         Ok(())
     }
@@ -179,12 +179,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/RuslanAdyghe/smooth-liquid-glass/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": format!("https://github.com/{REPO}/releases/tag/v0.3.0"),
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": FILE, "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/RuslanAdyghe/smooth-liquid-glass/releases/assets/1",
-                "browser_download_url": "https://github.com/RuslanAdyghe/smooth-liquid-glass/releases/download/v0.3.0/smooth.exe",
+                "url": format!("https://api.github.com/repos/{REPO}/releases/assets/1"),
+                "browser_download_url": format!("https://github.com/{REPO}/releases/download/v0.3.0/{FILE}"),
             }],
         });
         change(&mut v);
@@ -210,7 +210,7 @@ mod tests {
                 .collect();
             read(&Value::from(all).to_string()).map(|r| r.version.to_string())
         };
-        assert_eq!(list(&["v0.6.1-light.9", "v0.6.1-light.10", "v0.6.0-light.4", "nightly"]).as_deref(), Some("0.6.1-light.10"));
+        assert_eq!(list(&["v0.7.1-touch.1", "v0.7.1-touch.2", "v0.6.0-touch.4", "nightly"]).as_deref(), Some("0.7.1-touch.2"));
         assert_eq!(list(&[]), None);
     }
 
@@ -221,11 +221,11 @@ mod tests {
     fn versions() {
         let v = |s| Version::parse(s);
         assert_eq!(v("v0.2.10"), Some(Version(0, 2, 10, 0)));
-        assert_eq!(v("v0.6.1-light.5"), Some(Version(0, 6, 1, 5)));
-        assert_eq!(v("v0.6.1-light.5").unwrap().to_string(), "0.6.1-light.5");
-        assert!(v("0.6.1-light.10") > v("0.6.1-light.9") && v("0.6.1-light.1") > v("0.6.1") && v("0.6.1") > v("0.6.0-light.4"));
+        assert_eq!(v("v0.7.1-touch.5"), Some(Version(0, 7, 1, 5)));
+        assert_eq!(v("v0.7.1-touch.5").unwrap().to_string(), "0.7.1-touch.5");
+        assert!(v("0.7.1-touch.10") > v("0.7.1-touch.9") && v("0.7.1-touch.1") > v("0.7.1") && v("0.7.1") > v("0.6.0-touch.4"));
         assert!(v("0.2.10") > v("0.2.9") && v("1.0.0") > v("0.99.99"));
-        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999", "0.6.1-light", "0.6.1-light.", "0.6.1-light.0", "0.6.1-light.x", "0.6.1-light.1.2", "0.6.1-fork.3"] {
+        for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999", "0.7.1-touch", "0.7.1-touch.", "0.7.1-touch.0", "0.7.1-touch.x", "0.7.1-touch.1.2", "0.6.1-fork.3"] {
             assert_eq!(v(bad), None, "{bad}");
         }
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"), "an update is only taken if both say the same");
@@ -271,8 +271,8 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/RuslanAdyghe/smooth-liquid-glass-shell/releases/download/v0.3.0/smooth.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/RuslanAdyghe/smooth-liquid-glass/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/Battataa/smooth-touch-evil/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/Battataa/smooth-touch/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]

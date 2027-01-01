@@ -820,12 +820,12 @@ mod tests {
         let vaults = r#"{"vaults":[{"share_id":"sh_1","name":"Personal"}]}"#;
         assert_eq!(parse_proton_vaults(vaults), vec![("sh_1".into(), "Personal".into())]);
 
-        let items = r#"{"items":[{"item_id":"it_9","share_id":"sh_1","title":"GitHub","username":"adame@pm.me","url":"https://github.com","item_type":"login","has_totp":true}]}"#;
+        let items = r#"{"items":[{"item_id":"it_9","share_id":"sh_1","title":"GitHub","username":"alex@pm.me","url":"https://github.com","item_type":"login","has_totp":true}]}"#;
         let parsed = parse_proton_items(items, "sh_1", "Personal");
         assert_eq!(parsed.len(), 1);
-        assert_eq!((parsed[0].title.as_str(), parsed[0].username.as_str(), parsed[0].has_totp), ("GitHub", "adame@pm.me", true));
+        assert_eq!((parsed[0].title.as_str(), parsed[0].username.as_str(), parsed[0].has_totp), ("GitHub", "alex@pm.me", true));
 
-        let view = r#"{"item":{"content":{"content":{"Login":{"email":"adame@pm.me","password":"p@ss-value"}}}}}"#;
+        let view = r#"{"item":{"content":{"content":{"Login":{"email":"alex@pm.me","password":"p@ss-value"}}}}}"#;
         assert_eq!(extract_proton_field(view, SecretKind::Password), Some("p@ss-value".into()));
         assert_eq!(extract_proton_field(r#"{"TOTP 1":"119533"}"#, SecretKind::Totp), Some("119533".into()));
         assert_eq!(sanitize_arg("--evil"), None);

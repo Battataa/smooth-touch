@@ -1,24 +1,40 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth Light</h1>
-<p align="center">A lighter Liquid Glass edition of <a href="https://github.com/fursonek/smooth">Smooth</a>, a taskbar and Start replacement for Windows 11.</p>
-<p align="center"><a href="RELEASE_NOTES.md">What is new and how to get it</a> · <a href="CREDITS.md">Credits</a></p>
+<h1 align="center">Smooth Touch</h1>
+<p align="center">A touch-first, Surface Pro &amp; Windows 11 tablet Liquid Glass edition of <a href="https://github.com/fursonek/smooth">Smooth</a> — written in Rust, native x64 &amp; ARM64.</p>
+<p align="center"><a href="https://github.com/Battataa/smooth-touch/releases">Download (x64 &amp; ARM64)</a> · <a href="RELEASE_NOTES.md">What is new</a> · <a href="CREDITS.md">Credits</a></p>
 
-> **Unofficial, and a beta.** This is a modified version of [fursonek/smooth](https://github.com/fursonek/smooth) as of 29 December 2026, by way of
-> [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.3.3, changed in December 2026. Please do not take problems
-> with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing. Big credit to [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) 
-This fork is mainly just a combination of a lot of wonderful work by the community that hasnt made it into the main furson build. 
+> **Unofficial community fork.** Built on top of [fursonek/smooth](https://github.com/fursonek/smooth), [RuslanAdyghe/smooth-liquid-glass](https://github.com/RuslanAdyghe/smooth-liquid-glass), and [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) (GPL-3.0). Please report issues specific to this edition in this repository, not upstream. Run `smooth --try` to test it next to your normal Windows taskbar without changing anything.
 
-**Only in this edition:** live glass at a fraction of the cost, new animations, Steam downloads and the graphics card on the bar,
-notifications at the top of the screen, a choice of what stands beside the song, a music player in quick settings, a chat with T3 Code,
-a button to close windows in Alt+Tab, and settings in groups. [RELEASE_NOTES.md](RELEASE_NOTES.md) has the whole list and the measurements.
+## What makes Smooth Touch special
 
-![New in light.5: Steam games, a bar with a left and a right end, the graphics card in detail, choosable quick settings](docs/images/light-5.webp)
+- **iPadOS-style Liquid Glass Touch Keyboard**: dock left, right, or full-width at the bottom attached to the taskbar, drag freely by finger or mouse, long-press accents, built-in WinRT voice dictation (no OS popup), and smart tablet double-tap auto-open with zero scroll false positives.
+- **Multi-VPN & System Proxy Island**: borderless Miller-projected Natural Earth 50m vector world map, 150 vector country flags, 1:1 mouse/touch pan & wheel zoom, finite 120 Hz animations (0% idle GPU), native Windows System Proxy settings (`HTTP` / `HTTPS` / `SOCKS5`), and multi-provider support (**NordVPN**, **Mullvad**, **Windscribe**, **Tailscale**, **Proton VPN**, **WireGuard**, plus universal Windows tunnel detection).
+- **Apple-style Liquid Glass Watch-Only Wallet**: strictly read-only multi-chain portfolio (**Solana**, **Ethereum / Base / Arbitrum / Polygon / Optimism**, **Bitcoin** — public addresses only, zero private keys), 1-click **EUR / USD** switch, **Privacy Mode (`••••`)**, luminous translucent Apple Wallet glass passes, glowing Direct2D sparkline, native scannable ISO QR Receive card, and finite 120 Hz animations.
+- **Zero-Storage Password Manager Island**: bridges official local CLIs (**Proton Pass `pass-cli`**, **NordPass `np`**, **Dashlane `dcli`**, **1Password `op`**, **Bitwarden `bw`**, **KeePassXC**) with Windows private clipboard (hidden from `Win+V` & Cloud Sync, 20s auto-clear, RAM wipe on close) plus an offline **BCryptGenRandom** password & passphrase generator.
+- **T3 Code AI Chat Drawer & Tablet Extras**: taskbar-attached T3 Code chat drawer with dictation, screenshots & code copy, Liquid Glass notifications, word-by-word synced lyrics, Start emoji picker, BLE/HID/Xbox device batteries, and native **Windows ARM64** EcoQoS / idle-glass optimizations.
 
-![New in light.3: settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
+<p align="center">
+  <img src="docs/images/touch/vpn-world.png" width="49%" alt="Multi-VPN Liquid Glass World Map">
+  <img src="docs/images/touch/wallet-home.png" width="24%" alt="Liquid Glass Wallet Home">
+  <img src="docs/images/touch/wallet-passes.png" width="24%" alt="Apple Wallet Liquid Glass Passes">
+</p>
 
-![Steam downloads, notifications at the top, the player in quick settings and three kinds of music pill](docs/images/light-features.webp)
+<p align="center">
+  <img src="docs/images/touch/pass-gen.png" width="32%" alt="Zero-storage Password Generator">
+</p>
 
-*Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
+### Quick Install & Build
+
+Download `smooth.exe` (x64) or `smooth-arm64.exe` (Surface Pro / Snapdragon ARM64) from [Releases](https://github.com/Battataa/smooth-touch/releases), or build natively from source:
+
+```powershell
+# Native build optimized for your CPU (x64 or ARM64)
+$env:RUSTFLAGS = "-C target-cpu=native"
+cargo build --release -p smooth-shell
+.\target\release\smooth.exe --try
+```
+
+---
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
