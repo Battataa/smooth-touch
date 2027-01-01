@@ -440,9 +440,11 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     }
     hq.cut_left(10.0);
 
+    let disconnecting = st.nord.pending.as_ref().is_some_and(|(conn, _, until)| !*conn && Instant::now() < *until);
     let title_str = match state {
         NordConn::Connected if !active_country.is_empty() => active_country.to_string(),
         NordConn::Connected => tr("Connected").into(),
+        NordConn::Connecting if disconnecting => loc("Disconnecting…", "Déconnexion…").into(),
         NordConn::Connecting if !active_country.is_empty() => format!("{active_country}…"),
         NordConn::Connecting => loc("Connecting…", "Connexion…").into(),
         NordConn::Disconnected if st.nord.nord.can_toggle => loc("Fastest server", "Serveur le plus rapide").into(),
@@ -451,6 +453,7 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     let sub_str = match state {
         NordConn::Connected if !st.nord.nord.city.is_empty() => format!("{} · {prov_name}", st.nord.nord.city),
         NordConn::Connected => format!("{} · {prov_name}", loc("Protected", "Protégé")),
+        NordConn::Connecting if disconnecting => prov_name.to_string(),
         NordConn::Connecting => loc("Securing tunnel…", "Sécurisation du tunnel…").into(),
         NordConn::Disconnected => prov_name.to_string(),
     };
@@ -499,6 +502,7 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
 
     let status_txt = match state {
         NordConn::Connected => loc("Protected", "Protégé"),
+        NordConn::Connecting if disconnecting => loc("Disconnecting…", "Déconnexion…"),
         NordConn::Connecting => loc("Connecting…", "Connexion…"),
         NordConn::Disconnected if proxy_on => "Proxy",
         NordConn::Disconnected => loc("Unprotected", "Sans protection"),
@@ -540,6 +544,7 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
                 parts.join(" · ")
             }
         }
+        NordConn::Connecting if disconnecting => loc("Closing tunnel", "Fermeture du tunnel").into(),
         NordConn::Connecting => loc("Handshake in progress", "Connexion en cours").into(),
         NordConn::Disconnected if proxy_on => st.nord.nord.proxy.server.clone(),
         NordConn::Disconnected if st.nord.nord.can_pick_country => loc("Click a pin or choose a country", "Clique un point ou choisis un pays").into(),

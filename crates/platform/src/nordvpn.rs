@@ -597,7 +597,7 @@ fn read_newest_nord_log() -> Option<(String, String, bool)> {
     }
     let (mtime, path) = best?;
     let recent = SystemTime::now().duration_since(mtime).is_ok_and(|d| d < Duration::from_secs(45));
-    let text = read_tail(&path, 48 * 1024)?;
+    let text = read_tail(&path, 256 * 1024)?;
     let (state, ip) = parse_telio_tail(&text)?;
     Some((state, ip, recent))
 }
@@ -634,9 +634,8 @@ fn read_nord_heartbeat() -> (Option<(String, String, String)>, Vec<Country>) {
     (last_connected, recent)
 }
 
-fn read_nord(adapters: &[ActiveTunnel], out: &mut Nord) {
+fn read_nord(adapters: &[ActiveTunnel], log: Option<(String, String, bool)>, out: &mut Nord) {
     let proto = adapters.iter().find(|t| t.provider == Provider::NordVpn).map(|t| t.protocol);
-    let log = read_newest_nord_log();
     let (hb_last, recent) = read_nord_heartbeat();
     out.recent = recent;
 
@@ -1391,6 +1390,13 @@ pub fn read_preferred(preferred: Option<Provider>) -> Nord {
     let mut adapters = scan_adapters();
     let proxy = read_proxy();
 
+    // NordVPN 8.18+ can leave its NordLynx NIC in `IfOperStatusUp` (standby/Meshnet) even after
+    // disconnecting; drop that idle adapter whenever Telio explicitly reports non-connected state.
+    let nord_log = if providers.contains(&Provider::NordVpn) || adapters.iter().any(|t| t.provider == Provider::NordVpn) { read_newest_nord_log() } else { None };
+    if nord_log.as_ref().is_some_and(|(st, _, _)| st != "connected") {
+        adapters.retain(|t| !(t.provider == Provider::NordVpn && t.protocol == "NordLynx"));
+    }
+
     // Proton VPN v5's ProTUN engine creates an ephemeral WinTUN interface that may report a generic alias.
     if providers.contains(&Provider::ProtonVpn) && !adapters.iter().any(|t| t.provider == Provider::ProtonVpn) {
         if let Some(t) = adapters.iter_mut().find(|t| matches!(t.provider, Provider::Generic | Provider::WireGuard) && t.protocol == "WireGuard") {
@@ -1434,7 +1440,7 @@ pub fn read_preferred(preferred: Option<Provider>) -> Nord {
     };
 
     match chosen {
-        Provider::NordVpn => read_nord(&adapters, &mut out),
+        Provider::NordVpn => read_nord(&adapters, nord_log, &mut out),
         Provider::Mullvad => read_mullvad(&adapters, &mut out),
         Provider::Tailscale => read_tailscale(&mut out),
         Provider::Windscribe => read_windscribe(&adapters, &mut out),
