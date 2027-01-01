@@ -339,6 +339,24 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Wallet => {
+            let cfg = &st.cfg.wallet;
+            let mut v = vec![
+                i(if cfg.discrete { g::CHECK } else { g::LOCK }, "Privacy mode (••••)", Act::WalletDiscrete),
+                i(g::GLOBE, &format!("Currency: {} → {}", cfg.currency.code(), cfg.currency.toggle().code()), Act::WalletCurrency),
+                i(if cfg.show_balance { g::CHECK } else { NONE }, "Show balance on bar", Act::WalletShowBalance),
+                i(g::REFRESH, tr("Refresh"), Act::WalletRefresh),
+            ];
+            if !cfg.wallets.is_empty() {
+                v.push(None);
+                v.push(i(if cfg.active.is_none() { g::CHECK } else { NONE }, "All Wallets", Act::WalletSelect(None)));
+                for acc in &cfg.wallets {
+                    let on = cfg.active.as_deref() == Some(acc.id.as_str());
+                    v.push(i(if on { g::CHECK } else { NONE }, &format!("{} ({})", acc.name, acc.chain.short()), Act::WalletSelect(Some(acc.id.clone()))));
+                }
+            }
+            v
+        }
         Menu::Screens => {
             let now = st.only().map(|d| &d.key);
             let line = |key: Option<&String>, label: &str| i(if now == key { g::CHECK } else { NONE }, label, Act::Only(key.cloned()));

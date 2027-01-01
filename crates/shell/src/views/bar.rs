@@ -432,7 +432,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Vpn | Island::Pass | Island::Utility => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Vpn | Island::Pass | Island::Wallet | Island::Utility => None,
     }
 }
 
@@ -923,6 +923,36 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if let Some(ui) = &mut f.ui {
                 if let Some(s) = ui.out.spots.last_mut() {
                     s.alt = Act::Open(What::Menu(Menu::Pass));
+                }
+            }
+            return f.gap(EDGE);
+        }
+        Island::Wallet => {
+            let cfg = &st.cfg.wallet;
+            let det = super::wallet::detail(st);
+            let tip = format!("Wallet · {det}");
+            let show_bal = cfg.show_balance && !cfg.wallets.is_empty();
+            let (tot, _, pct) = st.wallet.portfolio.total(cfg.currency, cfg.active.as_deref());
+            let bal_txt = super::wallet::format_compact(tot, cfg.currency, cfg.discrete);
+            f.gap(EDGE);
+            chunk(f, st, "Wallet", det, Some(tip), Act::Toggle(What::Widget(Island::Wallet)), &mut |f| {
+                f.add(24.0, |ui, r| {
+                    let col = if cfg.wallets.is_empty() { ui.c.dim } else { ui.c.text };
+                    super::wallet::draw_wallet_mark(ui, r, col);
+                    if !cfg.wallets.is_empty() && !cfg.discrete {
+                        let dot = if pct >= -0.005 { ui.c.good } else { ui.c.bad };
+                        ui.p.circle(r.cx() + 7.5, r.cy() + 5.5, 2.2, dot);
+                    }
+                });
+                if show_bal {
+                    f.step(4.0);
+                    let w = f.sh.measure(&bal_txt, 12.0, 600, None).0.ceil() + 2.0;
+                    f.add(w, |ui, r| ui.text(&bal_txt, r, 12.0, 600, if cfg.discrete { ui.c.dim } else { ui.c.text }));
+                }
+            });
+            if let Some(ui) = &mut f.ui {
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.alt = Act::Open(What::Menu(Menu::Wallet));
                 }
             }
             return f.gap(EDGE);

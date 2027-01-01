@@ -708,6 +708,127 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.pass.copied = Some((1, "Password".into(), std::time::Instant::now() + std::time::Duration::from_secs(17)));
             What::Widget(Island::Pass)
         }
+        "wallet" | "wallet-qr" | "wallet-grid" => {
+            use os::wallet::{Portfolio, TokenHolding, TxItem, WalletBalance};
+            use smooth_core::config::{WalletAccount, WalletChain, WalletCurrency};
+            st.cfg.wallet.currency = WalletCurrency::Eur;
+            st.cfg.wallet.discrete = false;
+            st.cfg.wallet.wallets = vec![
+                WalletAccount { id: "w1".into(), name: "Phantom".into(), chain: WalletChain::Solana, address: "F7p3K9xQ2mV8nR4sT6wY1zB5cD8eH3jL2pN7gmNe".into(), color: 0x8B5CF6, rpc: String::new() },
+                WalletAccount {
+                    id: "w2".into(),
+                    name: "Ethereum".into(),
+                    chain: WalletChain::Ethereum,
+                    address: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045".into(),
+                    color: 0x0EA5E9,
+                    rpc: String::new(),
+                },
+                WalletAccount {
+                    id: "w3".into(),
+                    name: "Cold BTC".into(),
+                    chain: WalletChain::Bitcoin,
+                    address: "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh".into(),
+                    color: 0xF59E0B,
+                    rpc: String::new(),
+                },
+                WalletAccount { id: "w4".into(), name: "Base".into(), chain: WalletChain::Base, address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F".into(), color: 0x10B981, rpc: String::new() },
+            ];
+            let mut by_wallet = std::collections::HashMap::new();
+            by_wallet.insert("w1".into(), WalletBalance { wallet_id: "w1".into(), total_eur: 4820.50, total_usd: 5240.0, native_amount: 24.5, native_symbol: "SOL".into(), ok: true });
+            by_wallet.insert("w2".into(), WalletBalance { wallet_id: "w2".into(), total_eur: 6140.20, total_usd: 6674.0, native_amount: 2.14, native_symbol: "ETH".into(), ok: true });
+            by_wallet.insert("w3".into(), WalletBalance { wallet_id: "w3".into(), total_eur: 3180.00, total_usd: 3456.0, native_amount: 0.036, native_symbol: "BTC".into(), ok: true });
+            by_wallet.insert("w4".into(), WalletBalance { wallet_id: "w4".into(), total_eur: 427.72, total_usd: 465.0, native_amount: 0.15, native_symbol: "ETH".into(), ok: true });
+            st.wallet.portfolio = Portfolio {
+                holdings: vec![
+                    TokenHolding {
+                        wallet_id: "w2".into(),
+                        chain: WalletChain::Ethereum,
+                        symbol: "ETH".into(),
+                        name: "Ethereum".into(),
+                        amount: 2.143,
+                        price_eur: 2865.24,
+                        price_usd: 3114.0,
+                        change_24h: 3.34,
+                    },
+                    TokenHolding {
+                        wallet_id: "w1".into(),
+                        chain: WalletChain::Solana,
+                        symbol: "SOL".into(),
+                        name: "Solana".into(),
+                        amount: 24.52,
+                        price_eur: 174.10,
+                        price_usd: 189.2,
+                        change_24h: 4.82,
+                    },
+                    TokenHolding {
+                        wallet_id: "w3".into(),
+                        chain: WalletChain::Bitcoin,
+                        symbol: "BTC".into(),
+                        name: "Bitcoin".into(),
+                        amount: 0.0362,
+                        price_eur: 87845.0,
+                        price_usd: 95480.0,
+                        change_24h: 1.95,
+                    },
+                    TokenHolding {
+                        wallet_id: "w1".into(),
+                        chain: WalletChain::Solana,
+                        symbol: "USDC".into(),
+                        name: "USD Coin".into(),
+                        amount: 598.40,
+                        price_eur: 0.92,
+                        price_usd: 1.0,
+                        change_24h: 0.01,
+                    },
+                    TokenHolding {
+                        wallet_id: "w4".into(),
+                        chain: WalletChain::Base,
+                        symbol: "USDC".into(),
+                        name: "USD Coin".into(),
+                        amount: 464.91,
+                        price_eur: 0.92,
+                        price_usd: 1.0,
+                        change_24h: 0.00,
+                    },
+                ],
+                activity: vec![
+                    TxItem {
+                        wallet_id: "w3".into(),
+                        chain: WalletChain::Bitcoin,
+                        hash: "tx1".into(),
+                        summary: "Bitcoin · Reçu".into(),
+                        delta: "+0.01200 BTC".into(),
+                        incoming: Some(true),
+                        timestamp: 1767225600,
+                        confirmed: true,
+                    },
+                    TxItem {
+                        wallet_id: "w1".into(),
+                        chain: WalletChain::Solana,
+                        hash: "tx2".into(),
+                        summary: "Solana · F7p3…gmNe".into(),
+                        delta: "SOL tx".into(),
+                        incoming: None,
+                        timestamp: 1767222000,
+                        confirmed: true,
+                    },
+                ],
+                by_wallet,
+                sparkline: vec![13920.0, 14010.0, 13960.0, 14120.0, 14080.0, 14210.0, 14180.0, 14290.0, 14350.0, 14280.0, 14410.0, 14390.0, 14490.0, 14568.42],
+                total_eur: 14568.42,
+                total_usd: 15835.0,
+                change_eur: 312.50,
+                change_usd: 339.67,
+                change_pct: 2.19,
+                updated_at: Some(std::time::Instant::now()),
+            };
+            st.wallet.view = match name {
+                "wallet-qr" => WalletView::Receive,
+                "wallet-grid" => WalletView::Wallets,
+                _ => WalletView::Home,
+            };
+            What::Widget(Island::Wallet)
+        }
         "menu-steam-status" => {
             games(st);
             What::Menu(Menu::Status)

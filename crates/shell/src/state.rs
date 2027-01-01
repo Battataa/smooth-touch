@@ -201,6 +201,8 @@ pub enum Menu {
     Vpn,
     /// Password manager quick actions (generator, lock/wipe, switch manager).
     Pass,
+    /// Multi-chain watch-only wallet quick actions (privacy mode, EUR/USD, switch wallet).
+    Wallet,
     /// The calendars to choose from, for the months and as the second one.
     Calendar,
     SecondCalendar,
@@ -345,6 +347,45 @@ impl PassState {
     pub fn regen(&mut self) {
         smooth_platform::pass::wipe_string(&mut self.generated);
         self.generated = smooth_platform::pass::generate(self.gen_opts);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WalletView {
+    #[default]
+    Home,
+    Receive,
+    Wallets,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WalletTab {
+    #[default]
+    Tokens,
+    Activity,
+}
+
+pub struct WalletState {
+    pub portfolio: smooth_platform::wallet::Portfolio,
+    pub view: WalletView,
+    pub tab: WalletTab,
+    pub loading: bool,
+    pub adding: bool,
+    pub draft_chain: smooth_core::config::WalletChain,
+    pub draft_color: u32,
+}
+
+impl Default for WalletState {
+    fn default() -> Self {
+        Self {
+            portfolio: Default::default(),
+            view: WalletView::Home,
+            tab: WalletTab::Tokens,
+            loading: false,
+            adding: false,
+            draft_chain: smooth_core::config::WalletChain::Solana,
+            draft_color: 0x6366F1,
+        }
     }
 }
 
@@ -507,6 +548,10 @@ pub enum Field {
     Vpn,
     /// Item search inside the zero-storage Passwords island panel.
     Pass,
+    /// Watch-only wallet name input.
+    WalletName,
+    /// Watch-only public wallet address input.
+    WalletAddr,
     /// Windows system proxy server (`host:port` or `socks5://host:port`).
     ProxyServer,
     /// Windows system proxy bypass list (`localhost;127.*;<local>`).
@@ -687,6 +732,19 @@ pub enum Act {
     PassGenMode(bool),
     PassGenStep(i32),
     PassGenToggle(u8),
+    WalletView(WalletView),
+    WalletTab(WalletTab),
+    WalletRefresh,
+    WalletDiscrete,
+    WalletCurrency,
+    WalletShowBalance,
+    WalletSelect(Option<String>),
+    WalletCopyAddr(String),
+    WalletAddToggle(bool),
+    WalletDraftChain(smooth_core::config::WalletChain),
+    WalletDraftColor(u32),
+    WalletAddSubmit,
+    WalletRemove(String),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -1207,6 +1265,7 @@ pub struct State {
     pub discord: Discord,
     pub nord: NordState,
     pub pass: PassState,
+    pub wallet: WalletState,
     /// The games that are being played.
     pub playing: Vec<String>,
     /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
@@ -1450,6 +1509,7 @@ impl State {
             discord: Default::default(),
             nord: Default::default(),
             pass: Default::default(),
+            wallet: Default::default(),
             steam_status: None,
             playing: vec![],
             lifted: None,

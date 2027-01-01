@@ -109,6 +109,7 @@ pub enum Msg {
         label: String,
         seq: Option<u32>,
     },
+    WalletLoaded(os::wallet::Portfolio),
     /// Steam has written something down.
     SteamChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -532,6 +533,10 @@ pub fn nord(link: &Link, preferred: Option<os::nordvpn::Provider>) {
 pub fn pass_load(link: &Link, preferred: Option<os::pass::Manager>) {
     let link = link.clone();
     thread("pass-cli", move || link.send(Msg::PassLoaded(os::pass::load(preferred))));
+}
+pub fn wallet_load(link: &Link, wallets: Vec<smooth_core::config::WalletAccount>, force_prices: bool) {
+    let link = link.clone();
+    thread("wallet-rpc", move || link.send(Msg::WalletLoaded(os::wallet::fetch_portfolio(&wallets, force_prices))));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();

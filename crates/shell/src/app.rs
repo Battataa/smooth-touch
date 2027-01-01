@@ -140,6 +140,7 @@ pub enum Tick {
     Discord,
     Nord,
     PassClear,
+    Wallet,
     /// Has somebody else changed the settings file?
     Reread,
     /// Is there a new version?
@@ -710,6 +711,7 @@ impl App {
         a.follow_steam();
         a.later(Tick::Discord, 0);
         a.later(Tick::Nord, 0);
+        a.later(Tick::Wallet, 1500);
         a.later(Tick::Rest, IDLE);
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
@@ -1339,6 +1341,15 @@ impl App {
                         self.dirty |= topic::VIEW | topic::PRIVACY;
                         self.later(Tick::PassClear, 1000);
                     }
+                }
+            }
+            Tick::Wallet => {
+                let open = self.panel() == Some(&What::Widget(Island::Wallet));
+                let on_bar = self.st.cfg.bar.zone(Island::Wallet).is_some() && self.st.cfg.wallet.show_balance;
+                if (open || on_bar) && !self.st.cfg.wallet.wallets.is_empty() {
+                    self.st.wallet.loading = true;
+                    jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), false);
+                    self.later(Tick::Wallet, 60_000);
                 }
             }
             Tick::Steam => {
@@ -2278,6 +2289,11 @@ impl App {
                 } else {
                     self.say(tr("That did not work"), "");
                 }
+            }
+            Msg::WalletLoaded(portfolio) => {
+                st.wallet.loading = false;
+                st.wallet.portfolio = portfolio;
+                self.dirty |= topic::VIEW | topic::NET;
             }
             Msg::SteamChanged => {
                 if st.cfg.bar.zone(Island::Steam).is_some() && !self.waiting(Tick::Steam) {
@@ -3919,6 +3935,22 @@ impl App {
                 self.st.pass.loading = true;
                 jobs::pass_load(&self.link, self.st.pass.preferred);
                 self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            What::Widget(Island::Wallet) => {
+                self.st.wallet.view = WalletView::Home;
+                self.st.wallet.adding = false;
+                if self.st.cfg.wallet.wallets.is_empty() {
+                    self.st.drafts.insert(Field::WalletName, TextBox::default());
+                    self.st.drafts.insert(Field::WalletAddr, TextBox::default());
+                    self.set_field(Some(Field::WalletAddr));
+                } else {
+                    let stale = self.st.wallet.portfolio.updated_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+                    if stale {
+                        self.st.wallet.loading = true;
+                        jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), false);
+                    }
+                }
+                self.dirty |= topic::VIEW | topic::NET;
             }
             What::Widget(Island::Steam) => {
                 // Steam may have fetched a cover since it was looked for.

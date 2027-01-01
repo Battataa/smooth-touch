@@ -296,6 +296,8 @@ pub enum Island {
     Vpn,
     /// Zero-storage password manager bridge & local CSPRNG generator.
     Pass,
+    /// Multi-chain watch-only Liquid Glass crypto wallet (Solana, Ethereum/L2, Bitcoin).
+    Wallet,
     #[serde(skip)]
     Utility,
 }
@@ -323,6 +325,7 @@ impl Island {
         Island::Discord,
         Island::Vpn,
         Island::Pass,
+        Island::Wallet,
     ];
     /// Those that measure the computer.
     pub fn measures(self) -> bool {
@@ -411,9 +414,123 @@ pub struct Config {
     pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// Multi-chain watch-only crypto wallet (public addresses only; never stores keys or seeds).
+    pub wallet: WalletCfg,
     /// User-defined JSON metric widgets; empty means no fetching at all.
     pub widgets: Vec<WidgetCfg>,
     pub tools: Tools,
+}
+
+/// Supported chains for the watch-only Liquid Glass wallet island.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WalletChain {
+    #[default]
+    Solana,
+    Ethereum,
+    Base,
+    Arbitrum,
+    Polygon,
+    Optimism,
+    Bitcoin,
+}
+
+impl WalletChain {
+    pub const ALL: &'static [WalletChain] = &[WalletChain::Solana, WalletChain::Ethereum, WalletChain::Base, WalletChain::Arbitrum, WalletChain::Polygon, WalletChain::Optimism, WalletChain::Bitcoin];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WalletChain::Solana => "Solana",
+            WalletChain::Ethereum => "Ethereum",
+            WalletChain::Base => "Base",
+            WalletChain::Arbitrum => "Arbitrum",
+            WalletChain::Polygon => "Polygon",
+            WalletChain::Optimism => "Optimism",
+            WalletChain::Bitcoin => "Bitcoin",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            WalletChain::Solana => "SOL",
+            WalletChain::Ethereum => "ETH",
+            WalletChain::Base => "BASE",
+            WalletChain::Arbitrum => "ARB",
+            WalletChain::Polygon => "POL",
+            WalletChain::Optimism => "OP",
+            WalletChain::Bitcoin => "BTC",
+        }
+    }
+
+    pub fn default_color(self) -> u32 {
+        match self {
+            WalletChain::Solana => 0x8B5CF6,
+            WalletChain::Ethereum => 0x3B82F6,
+            WalletChain::Base => 0x0052FF,
+            WalletChain::Arbitrum => 0x28A0F0,
+            WalletChain::Polygon => 0x8247E5,
+            WalletChain::Optimism => 0xFF0420,
+            WalletChain::Bitcoin => 0xF7931A,
+        }
+    }
+
+    pub fn is_evm(self) -> bool {
+        matches!(self, WalletChain::Ethereum | WalletChain::Base | WalletChain::Arbitrum | WalletChain::Polygon | WalletChain::Optimism)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WalletCurrency {
+    #[default]
+    Eur,
+    Usd,
+}
+
+impl WalletCurrency {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            WalletCurrency::Eur => "€",
+            WalletCurrency::Usd => "$",
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            WalletCurrency::Eur => "EUR",
+            WalletCurrency::Usd => "USD",
+        }
+    }
+    pub fn toggle(self) -> Self {
+        match self {
+            WalletCurrency::Eur => WalletCurrency::Usd,
+            WalletCurrency::Usd => WalletCurrency::Eur,
+        }
+    }
+}
+
+/// A single watch-only public wallet entry (never holds private keys or seed phrases).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WalletAccount {
+    pub id: String,
+    pub name: String,
+    pub chain: WalletChain,
+    pub address: String,
+    pub color: u32,
+    pub rpc: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WalletCfg {
+    pub currency: WalletCurrency,
+    /// Privacy mode: hides all fiat and token balances on the bar and in the panel.
+    pub discrete: bool,
+    /// Show a compact total balance beside the icon on the taskbar.
+    pub show_balance: bool,
+    /// Active wallet id (`None` = unified multi-chain portfolio across all wallets).
+    pub active: Option<String>,
+    pub wallets: Vec<WalletAccount>,
 }
 
 /// Something of Windows another program can stand in for.
@@ -1597,6 +1714,7 @@ impl Config {
             steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            wallet: section(&t, "wallet"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
             tools: section(&t, "tools"),
         };

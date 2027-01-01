@@ -1366,6 +1366,110 @@ impl App {
                 self.st.pass.regen();
                 self.dirty |= topic::VIEW | topic::PRIVACY;
             }
+            Act::WalletView(v) => {
+                self.st.wallet.view = v;
+                self.st.wallet.adding = false;
+                self.set_field(None);
+                self.dirty |= topic::VIEW | topic::NET | topic::EDIT;
+            }
+            Act::WalletTab(tab) => {
+                self.st.wallet.tab = tab;
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletRefresh => {
+                self.st.wallet.loading = true;
+                crate::jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), true);
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletDiscrete => {
+                self.set(|c| c.wallet.discrete ^= true);
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletCurrency => {
+                self.set(|c| c.wallet.currency = c.wallet.currency.toggle());
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletShowBalance => {
+                self.set(|c| c.wallet.show_balance ^= true);
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletSelect(id) => {
+                self.set(|c| c.wallet.active = id.clone());
+                if self.st.wallet.view == WalletView::Wallets {
+                    self.st.wallet.view = WalletView::Home;
+                }
+                self.dirty |= topic::VIEW | topic::NET;
+            }
+            Act::WalletCopyAddr(addr) => {
+                if smooth_platform::clipboard::write(self.link_host(), &smooth_platform::clipboard::Clip::Text(addr)) {
+                    let fr = smooth_core::i18n::language_code() == "fr";
+                    self.say(if fr { "Adresse copiée" } else { "Address copied" }, "");
+                }
+            }
+            Act::WalletAddToggle(on) => {
+                self.st.wallet.adding = on;
+                if on {
+                    self.st.drafts.insert(Field::WalletName, TextBox::default());
+                    self.st.drafts.insert(Field::WalletAddr, TextBox::default());
+                    self.set_field(Some(Field::WalletAddr));
+                } else {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::WalletDraftChain(ch) => {
+                self.st.wallet.draft_chain = ch;
+                self.st.wallet.draft_color = ch.default_color();
+                self.dirty |= topic::VIEW;
+            }
+            Act::WalletDraftColor(col) => {
+                self.st.wallet.draft_color = col;
+                self.dirty |= topic::VIEW;
+            }
+            Act::WalletAddSubmit => {
+                let addr = self.st.draft(Field::WalletAddr).trim().to_string();
+                let mut chain = self.st.wallet.draft_chain;
+                if !smooth_platform::wallet::validate_address(chain, &addr) {
+                    if let Some(detected) = smooth_platform::wallet::detect_chain(&addr) {
+                        chain = detected;
+                        self.st.wallet.draft_chain = detected;
+                    } else {
+                        let fr = smooth_core::i18n::language_code() == "fr";
+                        self.say(if fr { "Adresse invalide" } else { "Invalid address" }, "SOL · 0x… · bc1…");
+                        return;
+                    }
+                }
+                let raw_name = self.st.draft(Field::WalletName).trim().to_string();
+                let name = if raw_name.is_empty() { chain.label().to_string() } else { raw_name };
+                let color = self.st.wallet.draft_color;
+                let id = format!("w-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis()));
+                let acc = smooth_core::config::WalletAccount { id: id.clone(), name, chain, address: addr, color, rpc: String::new() };
+                self.set(|c| {
+                    c.wallet.wallets.push(acc.clone());
+                    if c.wallet.wallets.len() == 1 {
+                        c.wallet.active = None;
+                    }
+                });
+                self.st.wallet.adding = false;
+                self.st.wallet.view = WalletView::Home;
+                self.st.drafts.remove(&Field::WalletName);
+                self.st.drafts.remove(&Field::WalletAddr);
+                self.set_field(None);
+                self.st.wallet.loading = true;
+                crate::jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), false);
+                self.dirty |= topic::VIEW | topic::NET | topic::EDIT;
+            }
+            Act::WalletRemove(id) => {
+                self.set(|c| {
+                    c.wallet.wallets.retain(|w| w.id != id);
+                    if c.wallet.active.as_deref() == Some(id.as_str()) {
+                        c.wallet.active = None;
+                    }
+                });
+                self.st.wallet.loading = true;
+                crate::jobs::wallet_load(&self.link, self.st.cfg.wallet.wallets.clone(), false);
+                self.dirty |= topic::VIEW | topic::NET;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -1712,6 +1816,7 @@ impl App {
                     self.act(Act::PassCopy(idx, smooth_platform::pass::SecretKind::Password), self.keyboard());
                 }
             }
+            Field::WalletName | Field::WalletAddr => self.act(Act::WalletAddSubmit, self.keyboard()),
             Field::ProxyServer | Field::ProxyBypass => self.act(Act::NordProxyApply, self.keyboard()),
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {

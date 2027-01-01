@@ -49,6 +49,7 @@ pub mod tray;
 pub mod util;
 pub mod vault;
 pub mod vpn;
+pub mod wallet;
 pub mod wallpaper;
 pub mod wallpaper_engine;
 pub mod web;
