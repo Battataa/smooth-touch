@@ -495,6 +495,32 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "power" => What::Quick(Quick::Power),
+        "studio" | "quick-studio" => {
+            use smooth_platform::studio::{Blur, Caps, CreativeFilter, Desired, EyeContact};
+            st.studio = smooth_platform::studio::State {
+                supported: true,
+                camera_name: "Surface Camera Front".into(),
+                symbolic_link: String::new(),
+                caps: Caps {
+                    standard_blur: true,
+                    portrait_blur: true,
+                    eye_contact: true,
+                    teleprompter: true,
+                    auto_framing: true,
+                    portrait_light: true,
+                    creative_illustrated: true,
+                    creative_animated: true,
+                    creative_watercolor: true,
+                },
+                desired: Desired { blur: Blur::Portrait, eye_contact: EyeContact::Standard, auto_framing: true, portrait_light: true, creative_filter: CreativeFilter::Off },
+                last_active: None,
+            };
+            if name == "quick-studio" {
+                What::Quick(Quick::Main)
+            } else {
+                What::Quick(Quick::StudioEffects)
+            }
+        }
         "weather" | "weather-day" => {
             st.forecast = if name == "weather" { 0 } else { 2 };
             What::Weather

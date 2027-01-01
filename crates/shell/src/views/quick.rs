@@ -8,6 +8,7 @@ use smooth_core::{rect, Rect};
 use smooth_platform::drives::Drive;
 use smooth_platform::net::{Bluetooth, Wifi};
 use smooth_platform::power::Mode;
+use smooth_platform::studio::{self, Blur, CreativeFilter, EyeContact};
 use smooth_platform::vpn;
 use std::rc::Rc;
 
@@ -150,6 +151,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::Bluetooth => (g::BLUETOOTH, "Bluetooth"),
         Tile::Sound => (g::SPEAKER, tr("Sound")),
         Tile::Power => (g::SPEED, tr("Power")),
+        Tile::StudioEffects => (g::CAMERA, studio_label("Studio Effects", "Effets Studio")),
         Tile::Vpn => (g::VPN, "VPN"),
         Tile::Quiet => (g::BELL, tr("Do not disturb")),
         Tile::Focus => (g::FOCUS, tr("Focus")),
@@ -174,6 +176,7 @@ fn page(t: Tile) -> Act {
         Tile::Bluetooth => DEVICES,
         Tile::Sound | Tile::Microphones => "ms-settings:sound",
         Tile::Power => "ms-settings:powersleep",
+        Tile::StudioEffects => studio::PAGE,
         Tile::Vpn => vpn::PAGE,
         Tile::NightLight => "ms-settings:nightlight",
         Tile::DarkMode => "ms-settings:personalization-colors",
@@ -188,7 +191,11 @@ fn page(t: Tile) -> Act {
 }
 /// Whether this computer has any use for it.
 pub fn useful(st: &State, t: Tile) -> bool {
-    t != Tile::BatterySaver || st.battery.is_some()
+    match t {
+        Tile::BatterySaver => st.battery.is_some(),
+        Tile::StudioEffects => st.studio.supported,
+        _ => true,
+    }
 }
 /// Those of one kind that are shown, in their order.
 fn tiles(st: &State, wide: bool) -> Vec<Tile> {
@@ -244,6 +251,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             let above = if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 };
             PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
         }
+        Quick::StudioEffects => studio_height(st),
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -285,6 +293,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::StudioEffects => studio_panel(ui, a),
     }
 }
 
@@ -396,6 +405,12 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
             let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
             wide(ui, r, t, if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, open(Quick::Power), Some(open(Quick::Power)));
+        }
+        Tile::StudioEffects => {
+            let on = st.studio.any_active();
+            let sub = studio_summary(&st.studio);
+            let act = if on || st.studio.last_active.is_some() { Act::Studio(StudioAct::ToggleMaster) } else { open(Quick::StudioEffects) };
+            wide(ui, r, t, g::CAMERA, studio_label("Studio Effects", "Effets Studio"), &sub, on, act, Some(open(Quick::StudioEffects)));
         }
         Tile::Vpn => {
             let on = n.vpns.iter().find(|v| v.connected);
@@ -738,6 +753,210 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn studio_label(en: &'static str, fr: &'static str) -> &'static str {
+    if smooth_core::i18n::language_code() == "fr" {
+        fr
+    } else {
+        en
+    }
+}
+
+fn studio_summary(s: &studio::State) -> String {
+    let d = s.desired;
+    let mut active: Vec<&str> = Vec::with_capacity(5);
+    match d.blur {
+        Blur::Portrait => active.push(studio_label("Portrait blur", "Flou Portrait")),
+        Blur::Standard => active.push(studio_label("Standard blur", "Flou standard")),
+        Blur::Off => {}
+    }
+    match d.eye_contact {
+        EyeContact::Teleprompter => active.push(studio_label("Teleprompter", "Téléprompteur")),
+        EyeContact::Standard => active.push(studio_label("Eye contact", "Contact visuel")),
+        EyeContact::Off => {}
+    }
+    if d.auto_framing {
+        active.push(studio_label("Auto framing", "Cadrage auto"));
+    }
+    if d.portrait_light {
+        active.push(studio_label("Portrait light", "Éclairage"));
+    }
+    match d.creative_filter {
+        CreativeFilter::Illustrated => active.push(studio_label("Illustrated", "Illustré")),
+        CreativeFilter::Animated => active.push(studio_label("Animated", "Animé")),
+        CreativeFilter::Watercolor => active.push(studio_label("Watercolor", "Aquarelle")),
+        CreativeFilter::Off => {}
+    }
+    match active.as_slice() {
+        [] => tr("Off").to_string(),
+        [one] => (*one).to_string(),
+        [first, rest @ ..] => format!("{first} · +{}", rest.len()),
+    }
+}
+
+fn studio_height(st: &State) -> f32 {
+    let caps = st.studio.caps;
+    if !st.studio.supported || !caps.any() {
+        return PAD * 2.0 + 48.0 + 180.0 + 46.0;
+    }
+    let mut h = PAD * 2.0 + 48.0; // header
+    h += 54.0 + 12.0; // camera status strip
+    if caps.any_blur() {
+        h += 24.0 + 40.0 + 12.0;
+    }
+    if caps.eye_contact {
+        h += 24.0 + 40.0 + 12.0;
+    }
+    if caps.auto_framing {
+        h += 48.0 + 8.0;
+    }
+    if caps.portrait_light {
+        h += 48.0 + 8.0;
+    }
+    if caps.auto_framing || caps.portrait_light {
+        h += 4.0;
+    }
+    if caps.any_creative() {
+        h += 24.0 + 40.0 + 12.0;
+    }
+    h + 44.0 // footer button
+}
+
+fn studio_toggle_row(ui: &mut Ui, r: Rect, glyph: char, title: &str, on: bool, act: Act) {
+    let c = ui.c;
+    if on {
+        ui.chosen(r, 14.0, 0.22);
+    } else {
+        ui.plate(r, 14.0, c.card);
+    }
+    ui.toggle(r, 12.0, 14.0, on, title, act);
+    let mut q = r.inset(12.0, 0.0);
+    q.cut_right(54.0);
+    let badge = q.cut_left(30.0).center(30.0, 30.0);
+    ui.p.circle(badge.cx(), badge.cy(), 15.0, if on { c.accent } else { c.track });
+    ui.p.icon(glyph, badge, 14.0, if on { c.on_accent } else { c.text });
+    q.cut_left(10.0);
+    ui.text(title, q, 13.0, if on { 600 } else { 500 }, c.text);
+}
+
+fn studio_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let s = &st.studio;
+    let caps = s.caps;
+    head(ui, &mut a, studio_label("Studio Effects", "Effets Studio"), s.supported.then_some((s.any_active(), Act::Studio(StudioAct::ToggleMaster))));
+    ui.button(a.cut_bottom(36.0), Some(g::SETTINGS), studio_label("Camera settings", "Paramètres caméra"), Kind::Normal, Act::Url(studio::PAGE.into()));
+    a.cut_bottom(8.0);
+
+    if !s.supported || !caps.any() {
+        ui.empty(a, g::CAMERA, studio_label("No Studio Effects camera", "Aucune caméra Effets Studio"), studio_label("Requires a compatible NPU camera", "Nécessite une caméra NPU compatible"));
+        return;
+    }
+
+    // Camera status strip
+    let cam_card = a.cut_top(54.0);
+    a.cut_top(12.0);
+    let live_app = st.in_use.camera.first().map(|p| st.app_name(p));
+    let live = live_app.is_some();
+    if live {
+        ui.chosen(cam_card, 15.0, 0.16);
+    } else {
+        ui.plate(cam_card, 15.0, c.card);
+    }
+    let mut row = cam_card.inset(12.0, 0.0);
+    let icon_box = row.cut_left(34.0).center(34.0, 34.0);
+    let icon_bg = if live {
+        c.good
+    } else if s.any_active() {
+        c.accent
+    } else {
+        c.track
+    };
+    ui.p.circle(icon_box.cx(), icon_box.cy(), 17.0, icon_bg);
+    ui.p.icon(g::CAMERA, icon_box, 15.0, if live || s.any_active() { c.on_accent } else { c.text });
+    row.cut_left(10.0);
+    let cam_name = if s.camera_name.is_empty() { studio_label("Front camera", "Caméra avant") } else { &s.camera_name };
+    let status_text = match live_app {
+        Some(app) => format!("{} · {app}", studio_label("Live", "Active")),
+        None if s.any_active() => studio_label("NPU armed · applies on camera open", "NPU prêt · s'applique à l'ouverture").to_string(),
+        None => studio_label("NPU ready", "NPU prêt").to_string(),
+    };
+    ui.text(cam_name, rect(row.x, row.cy() - 17.0, row.w, 18.0), 13.0, 600, c.text);
+    ui.text(&status_text, rect(row.x, row.cy() + 1.0, row.w, 16.0), 11.5, 400, if live { c.good } else { c.dim });
+
+    // Background blur (Off / Standard / Portrait)
+    if caps.any_blur() {
+        ui.text(studio_label("Background blur", "Flou d'arrière-plan"), a.cut_top(24.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let mut items = vec![(tr("Off").to_string(), s.desired.blur == Blur::Off, Act::Studio(StudioAct::Blur(Blur::Off)))];
+        if caps.standard_blur {
+            items.push((studio_label("Standard", "Standard").to_string(), s.desired.blur == Blur::Standard, Act::Studio(StudioAct::Blur(Blur::Standard))));
+        }
+        if caps.portrait_blur {
+            items.push((studio_label("Portrait", "Portrait").to_string(), s.desired.blur == Blur::Portrait, Act::Studio(StudioAct::Blur(Blur::Portrait))));
+        }
+        ui.segments(a.cut_top(40.0), &items);
+        a.cut_top(12.0);
+    }
+
+    // Eye contact (Off / Standard / Teleprompter)
+    if caps.eye_contact {
+        ui.text(studio_label("Eye contact", "Contact visuel"), a.cut_top(24.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let mut items = vec![
+            (tr("Off").to_string(), s.desired.eye_contact == EyeContact::Off, Act::Studio(StudioAct::EyeContact(EyeContact::Off))),
+            (studio_label("Standard", "Standard").to_string(), s.desired.eye_contact == EyeContact::Standard, Act::Studio(StudioAct::EyeContact(EyeContact::Standard))),
+        ];
+        if caps.teleprompter {
+            items.push((studio_label("Teleprompter", "Téléprompteur").to_string(), s.desired.eye_contact == EyeContact::Teleprompter, Act::Studio(StudioAct::EyeContact(EyeContact::Teleprompter))));
+        }
+        ui.segments(a.cut_top(40.0), &items);
+        a.cut_top(12.0);
+    }
+
+    // Auto framing toggle
+    if caps.auto_framing {
+        studio_toggle_row(ui, a.cut_top(48.0), '\u{E7A8}', studio_label("Auto framing", "Cadrage automatique"), s.desired.auto_framing, Act::Studio(StudioAct::AutoFraming(!s.desired.auto_framing)));
+        a.cut_top(8.0);
+    }
+
+    // Portrait light toggle (Copilot+ NPU)
+    if caps.portrait_light {
+        studio_toggle_row(
+            ui,
+            a.cut_top(48.0),
+            g::SUN,
+            studio_label("Portrait light", "Éclairage portrait"),
+            s.desired.portrait_light,
+            Act::Studio(StudioAct::PortraitLight(!s.desired.portrait_light)),
+        );
+        a.cut_top(8.0);
+    }
+    if caps.auto_framing || caps.portrait_light {
+        a.cut_top(4.0);
+    }
+
+    // Creative filters (Copilot+ NPU: Off / Illustrated / Animated / Watercolor)
+    if caps.any_creative() {
+        ui.text(studio_label("Creative filters", "Filtres créatifs"), a.cut_top(24.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let mut items = vec![(studio_label("None", "Aucun").to_string(), s.desired.creative_filter == CreativeFilter::Off, Act::Studio(StudioAct::CreativeFilter(CreativeFilter::Off)))];
+        if caps.creative_illustrated {
+            items.push((
+                studio_label("Illustrated", "Illustré").to_string(),
+                s.desired.creative_filter == CreativeFilter::Illustrated,
+                Act::Studio(StudioAct::CreativeFilter(CreativeFilter::Illustrated)),
+            ));
+        }
+        if caps.creative_animated {
+            items.push((studio_label("Animated", "Animé").to_string(), s.desired.creative_filter == CreativeFilter::Animated, Act::Studio(StudioAct::CreativeFilter(CreativeFilter::Animated))));
+        }
+        if caps.creative_watercolor {
+            items.push((
+                studio_label("Watercolor", "Aquarelle").to_string(),
+                s.desired.creative_filter == CreativeFilter::Watercolor,
+                Act::Studio(StudioAct::CreativeFilter(CreativeFilter::Watercolor)),
+            ));
+        }
+        ui.segments(a.cut_top(40.0), &items);
+    }
+}
+
 fn power(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     head(ui, &mut a, tr("Power"), None);
@@ -904,6 +1123,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 choice(ui, a.cut_top(42.0).inset(0.0, 2.0), &p.name, p.active, Act::Plan(p.id));
             }
         }
+        Quick::StudioEffects => {}
         Quick::Main if st.mixer => sessions(ui, a),
         Quick::Main => small_tiles(ui, a),
     }
@@ -1074,6 +1294,7 @@ mod tests {
         let easel = Easel::new();
         let mut st = state();
         st.battery = Some(smooth_platform::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: None });
+        st.studio.supported = true;
         let ctx = screen(1080.0);
         for n in 0..=Tile::ALL.len() {
             st.cfg.quick.tiles = Tile::ALL[..n].to_vec();

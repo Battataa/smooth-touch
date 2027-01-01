@@ -695,6 +695,7 @@ impl App {
         wins::watch_xbox(a.link.post(Msg::Xbox));
         os::text_focus::watch(a.link.post(Msg::TextFocus));
         os::privacy::watch(a.link.post(Msg::InUse));
+        jobs::studio_probe(&a.link);
         if a.st.cfg.alerts.downloads {
             os::downloads::watch(a.link.post(Msg::Downloaded));
         }
@@ -2078,7 +2079,11 @@ impl App {
                 }
             }
             Msg::InUse(v) => {
+                let camera_started = st.in_use.camera.is_empty() && !v.camera.is_empty();
                 st.in_use = v;
+                if camera_started && st.studio.supported && (st.studio_touched || st.studio.any_active()) {
+                    jobs::studio_apply(st.studio.symbolic_link.clone(), st.studio.caps, st.studio.desired);
+                }
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Xbox(on) => {
@@ -2287,6 +2292,23 @@ impl App {
                 st.pass.loading = false;
                 st.pass.snap = snap;
                 self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Msg::Studio(mut s) => {
+                if st.studio_touched && st.studio.supported && s.supported {
+                    s.desired = st.studio.desired;
+                    s.last_active = st.studio.last_active;
+                }
+                st.studio = s;
+                self.dirty |= topic::POWER | topic::VIEW;
+            }
+            Msg::StudioLive(d) => {
+                if st.studio.supported {
+                    st.studio.desired = d;
+                    if d.any_active() {
+                        st.studio.last_active = Some(d);
+                    }
+                    self.dirty |= topic::POWER | topic::VIEW;
+                }
             }
             Msg::PassCopied { label, seq } => {
                 if let Some(seq) = seq {
@@ -3895,6 +3917,13 @@ impl App {
                         let _ = self.to.net.send(net::Cmd::Refresh);
                         // The tile names the one that is connected.
                         let _ = self.to.net.send(net::Cmd::Devices);
+                    }
+                    Quick::StudioEffects => {
+                        if !self.st.studio.supported {
+                            jobs::studio_probe(&self.link);
+                        } else if !self.st.in_use.camera.is_empty() {
+                            jobs::studio_read_live(&self.link, self.st.studio.symbolic_link.clone());
+                        }
                     }
                     _ => {}
                 }

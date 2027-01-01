@@ -171,6 +171,17 @@ pub enum Quick {
     Vpn,
     Sound,
     Power,
+    StudioEffects,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioAct {
+    ToggleMaster,
+    Blur(os::studio::Blur),
+    EyeContact(os::studio::EyeContact),
+    AutoFraming(bool),
+    PortraitLight(bool),
+    CreativeFilter(os::studio::CreativeFilter),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -942,6 +953,7 @@ pub enum Act {
     Keyboard(isize),
     Mode(os::power::Mode),
     Plan(u128),
+    Studio(StudioAct),
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
@@ -1309,6 +1321,10 @@ pub struct State {
     pub night: Option<bool>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
+    /// Windows Studio Effects hardware capabilities and active toggles (Copilot+ / NPU PCs).
+    pub studio: os::studio::State,
+    /// Whether the user has toggled a Studio Effect during this session.
+    pub studio_touched: bool,
     /// The drives that can be pulled out, and the numbers of those that somebody wants to.
     pub drives: Vec<os::drives::Drive>,
     pub ejecting: Vec<u32>,
@@ -1638,6 +1654,8 @@ impl State {
             nord: Default::default(),
             pass: Default::default(),
             wallet: Default::default(),
+            studio: Default::default(),
+            studio_touched: false,
             steam_status: None,
             playing: vec![],
             lifted: None,

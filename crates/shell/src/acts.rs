@@ -902,6 +902,54 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
+            Act::Studio(cmd) => {
+                if self.st.studio.supported {
+                    match cmd {
+                        StudioAct::ToggleMaster => {
+                            if !self.st.studio.toggle_master() {
+                                let preset = self.st.studio.default_preset();
+                                self.st.studio.desired = preset;
+                                if preset.any_active() {
+                                    self.st.studio.last_active = Some(preset);
+                                }
+                            }
+                        }
+                        StudioAct::Blur(b) => {
+                            self.st.studio.desired.blur = b;
+                            if self.st.studio.desired.any_active() {
+                                self.st.studio.last_active = Some(self.st.studio.desired);
+                            }
+                        }
+                        StudioAct::EyeContact(e) => {
+                            self.st.studio.desired.eye_contact = e;
+                            if self.st.studio.desired.any_active() {
+                                self.st.studio.last_active = Some(self.st.studio.desired);
+                            }
+                        }
+                        StudioAct::AutoFraming(on) => {
+                            self.st.studio.desired.auto_framing = on;
+                            if self.st.studio.desired.any_active() {
+                                self.st.studio.last_active = Some(self.st.studio.desired);
+                            }
+                        }
+                        StudioAct::PortraitLight(on) => {
+                            self.st.studio.desired.portrait_light = on;
+                            if self.st.studio.desired.any_active() {
+                                self.st.studio.last_active = Some(self.st.studio.desired);
+                            }
+                        }
+                        StudioAct::CreativeFilter(f) => {
+                            self.st.studio.desired.creative_filter = f;
+                            if self.st.studio.desired.any_active() {
+                                self.st.studio.last_active = Some(self.st.studio.desired);
+                            }
+                        }
+                    }
+                    self.st.studio_touched = true;
+                    jobs::studio_apply(self.st.studio.symbolic_link.clone(), self.st.studio.caps, self.st.studio.desired);
+                    self.dirty |= topic::POWER | topic::VIEW;
+                }
+            }
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());

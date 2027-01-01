@@ -110,6 +110,8 @@ pub enum Msg {
         seq: Option<u32>,
     },
     WalletLoaded(os::wallet::Portfolio),
+    Studio(os::studio::State),
+    StudioLive(os::studio::Desired),
     /// Steam has written something down.
     SteamChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -1779,6 +1781,29 @@ pub fn load_settings(link: &Link) {
         if let Some(p) = crate::pick::settings(false) {
             link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| Config::given(&t)).map(Box::new)));
         }
+    });
+}
+
+/// Discover Windows Studio Effects camera capabilities off the UI thread.
+pub fn studio_probe(link: &Link) {
+    let link = link.clone();
+    thread("studio-probe", move || link.send(Msg::Studio(os::studio::probe())));
+}
+
+/// Read live Windows Studio Effects flags while a camera stream is active.
+pub fn studio_read_live(link: &Link, symbolic_link: String) {
+    let link = link.clone();
+    thread("studio-read", move || {
+        if let Some(d) = os::studio::read_live(&symbolic_link) {
+            link.send(Msg::StudioLive(d));
+        }
+    });
+}
+
+/// Apply Windows Studio Effects to Windows FrameServer off the UI thread.
+pub fn studio_apply(symbolic_link: String, caps: os::studio::Caps, desired: os::studio::Desired) {
+    thread("studio-apply", move || {
+        let _ = os::studio::apply(&symbolic_link, caps, desired);
     });
 }
 
