@@ -675,8 +675,9 @@ impl App {
             windows_pins: None,
             quit: false,
         };
+        a.st.has_touch = os::pointer::has_integrated_touch();
         a.st.tablet = os::pointer::tablet(a.st.cfg.touch.tablet_mode);
-        os::text_focus::configure(a.st.cfg.touch.auto_keyboard, a.st.tablet);
+        os::text_focus::configure(a.st.cfg.touch.auto_keyboard && (a.st.has_touch || a.st.tablet), a.st.tablet);
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -3480,8 +3481,9 @@ impl App {
 
     fn tablet_mode(&mut self) {
         let was_tablet = self.st.tablet;
+        self.st.has_touch = os::pointer::has_integrated_touch();
         self.st.tablet = os::pointer::tablet(self.st.cfg.touch.tablet_mode);
-        os::text_focus::configure(self.st.cfg.touch.auto_keyboard, self.st.tablet);
+        os::text_focus::configure(self.st.cfg.touch.auto_keyboard && (self.st.has_touch || self.st.tablet), self.st.tablet);
         if !self.st.tablet && was_tablet && self.panel() == Some(&What::Keyboard) {
             self.cancel(Tick::KbAutoHide);
             self.st.touch_kb.auto_opened = false;

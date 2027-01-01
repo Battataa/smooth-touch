@@ -1,10 +1,28 @@
 //! Consume touch sequences only. DefWindowProc still promotes pen input.
 use windows::core::{IUnknown, IUnknown_Vtbl, GUID};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane};
 
+/// True only when the device has an integrated, ready touchscreen (ignores virtual/external
+/// touch digitizers such as Oculus/SteamVR/RDP/Wacom on desktop PCs).
+pub fn has_integrated_touch() -> bool {
+    unsafe {
+        let digitizer = GetSystemMetrics(SM_DIGITIZER) as u32;
+        let integrated = (digitizer & NID_INTEGRATED_TOUCH) != 0 && (digitizer & NID_READY) != 0;
+        integrated && GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0
+    }
+}
+
+fn has_battery() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && (s.BatteryFlag & 128) == 0 }
+}
+
 pub fn tablet(mode: smooth_core::config::TabletMode) -> bool {
-    unsafe { smooth_core::tablet::active(mode, GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0, GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0) }
+    let touch = has_integrated_touch();
+    let slate = unsafe { has_battery() && GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 && GetSystemMetrics(SM_SYSTEMDOCKED) == 0 };
+    smooth_core::tablet::active(mode, touch, slate)
 }
 
 pub fn pen(msg: u32, id: u32) -> Option<(i32, i32, u32)> {

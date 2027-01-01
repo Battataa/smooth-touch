@@ -1057,7 +1057,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 f.sized(&time, &like, 13.5, 600, c.text);
             });
-            if st.cfg.status.shows(Symbol::Clock) {
+            if st.cfg.status.shows(Symbol::Clock) && (st.has_touch || st.tablet) {
                 chunk(f, st, "Clavier tactile", "Liquid Glass AZERTY".into(), None, Act::ToggleKeyboard, &mut |f| {
                     f.icon(g::KEYBOARD, 15.0, c.dim);
                 });
