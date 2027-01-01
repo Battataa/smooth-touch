@@ -431,8 +431,18 @@ fn classify_adapter(alias: &str, desc: &str) -> Option<ActiveTunnel> {
     if combined.contains("mullvad") {
         return mk(Provider::Mullvad, "Mullvad", if combined.contains("openvpn") { "OpenVPN" } else { "WireGuard" });
     }
-    if combined.contains("protonvpn") || combined.contains("proton") && (combined.contains("vpn") || combined.contains("wintun") || combined.contains("wireguard")) {
-        return mk(Provider::ProtonVpn, "Proton VPN", if combined.contains("openvpn") || combined.contains("tap") { "OpenVPN" } else { "WireGuard" });
+    if combined.contains("protonvpn")
+        || combined.contains("protun")
+        || (combined.contains("proton") && (combined.contains("vpn") || combined.contains("wintun") || combined.contains("wireguard") || combined.contains("tun")))
+    {
+        let proto = if combined.contains("protun") {
+            "ProTUN"
+        } else if combined.contains("openvpn") || combined.contains("tap") {
+            "OpenVPN"
+        } else {
+            "WireGuard"
+        };
+        return mk(Provider::ProtonVpn, "Proton VPN", proto);
     }
     if combined.contains("tailscale") {
         return mk(Provider::Tailscale, "Tailscale", "WireGuard");
@@ -1050,25 +1060,44 @@ fn proton_uia_invoke_any(ids: &[&str]) -> bool {
     }
 }
 
-/// Plug-and-play country selection on Proton VPN v4 via `SearchTextBox` + `ConnectionItemsList`.
+/// Plug-and-play country selection on Proton VPN v4/v5 via WinUI 3 UI Automation.
+/// Prefers Proton's language-independent `Connect_to_<ISO2>` buttons, falling back to `SearchTextBox`.
 fn proton_uia_connect_country(country: &str) -> bool {
     let hwnds = find_proton_windows();
     if hwnds.is_empty() {
         return false;
     }
+    let direct_id = find_country(country).map(|c| format!("Connect_to_{}", c.code.to_ascii_uppercase()));
     unsafe {
         let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let res = (|| -> bool {
             let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
             for hwnd in hwnds {
                 let Ok(root) = uia.ElementFromHandle(hwnd) else { continue };
+                // 1. Direct language-independent button (`Connect_to_FR`, `Connect_to_DE`, …).
+                if let Some(ref aid) = direct_id {
+                    if let Some(btn) = uia_find_by_id(&uia, &root, aid) {
+                        if uia_invoke(&btn) {
+                            return true;
+                        }
+                    }
+                }
+                // 2. Fallback via `SearchTextBox` if the Countries tab wasn't realized yet.
                 let Some(search) = uia_find_by_id(&uia, &root, "SearchTextBox") else { continue };
                 let Ok(val) = search.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { continue };
                 let _ = search.SetFocus();
                 if val.SetValue(&BSTR::from(country)).is_err() {
                     continue;
                 }
-                std::thread::sleep(Duration::from_millis(260));
+                std::thread::sleep(Duration::from_millis(240));
+                if let Some(ref aid) = direct_id {
+                    if let Some(btn) = uia_find_by_id(&uia, &root, aid) {
+                        if uia_invoke(&btn) {
+                            let _ = val.SetValue(&BSTR::from(""));
+                            return true;
+                        }
+                    }
+                }
                 if let Some(list) = uia_find_by_id(&uia, &root, "ConnectionItemsList") {
                     if let Ok(cond) = uia.CreateTrueCondition() {
                         if let Ok(all) = list.FindAll(TreeScope_Descendants, &cond) {
@@ -1076,8 +1105,10 @@ fn proton_uia_connect_country(country: &str) -> bool {
                             let needle = country.to_ascii_lowercase();
                             for idx in 0..n {
                                 let Ok(item) = all.GetElement(idx) else { continue };
+                                let aid = item.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default();
                                 let name = item.CurrentName().map(|b| b.to_string()).unwrap_or_default().to_ascii_lowercase();
-                                if (name.contains(&needle) || idx < 6) && uia_invoke(&item) {
+                                let is_country_btn = aid.starts_with("Connect_to_") && aid != "Connect_to_Fastest";
+                                if (is_country_btn || name.contains(&needle)) && uia_invoke(&item) {
                                     let _ = val.SetValue(&BSTR::from(""));
                                     return true;
                                 }
@@ -1096,23 +1127,84 @@ fn proton_uia_connect_country(country: &str) -> bool {
     }
 }
 
-fn parse_proton_log_tail(text: &str) -> Option<(String, String)> {
-    // Matches lines like `Connected to CH#42 (185.159.157.1)` or `Server: FR#105`
-    for line in text.lines().rev() {
-        if !line.contains('#') {
-            continue;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProtonLog {
+    state: State,
+    code: String,
+    server: String,
+    ip: String,
+}
+
+fn is_ipv4(tok: &str) -> bool {
+    tok.split('.').count() == 4 && tok.split('.').all(|p| p.parse::<u8>().is_ok())
+}
+
+fn parse_proton_server_code(server: &str) -> Option<String> {
+    let (prefix, num) = server.trim().split_once('#')?;
+    if num.is_empty() || !num.bytes().take(1).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let parts: Vec<&str> = prefix.split('-').filter(|s| !s.is_empty()).collect();
+    let first = *parts.first()?;
+    if first.len() != 2 || !first.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    // Proton Secure Core servers use `<ENTRY>-<EXIT>#<N>` where ENTRY is CH, IS, or SE.
+    if matches!(first, "CH" | "IS" | "SE") {
+        if let Some(&second) = parts.get(1) {
+            if second.len() == 2 && second.bytes().all(|b| b.is_ascii_uppercase()) {
+                return Some(second.to_string());
+            }
         }
-        for tok in line.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | '[' | ']')) {
-            if let Some((prefix, num)) = tok.split_once('#') {
-                let code = prefix.trim();
-                if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && !num.is_empty() && num.bytes().take(1).all(|b| b.is_ascii_digit()) {
-                    let ip = line
-                        .split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | ':'))
-                        .find(|t| t.split('.').count() == 4 && t.split('.').all(|p| p.parse::<u8>().is_ok()))
-                        .unwrap_or("")
-                        .to_string();
-                    return Some((code.to_string(), ip));
+    }
+    Some(first.to_string())
+}
+
+fn parse_proton_log_tail(text: &str) -> Option<ProtonLog> {
+    let mut ip = String::new();
+    for line in text.lines().rev() {
+        if ip.is_empty() {
+            if let Some(rest) = line.split("IPv4 '").nth(1) {
+                if let Some(cand) = rest.split('\'').next().filter(|s| is_ipv4(s)) {
+                    ip = cand.to_string();
                 }
+            }
+        }
+        if line.contains("Status updated to Disconnected") {
+            return Some(ProtonLog { state: State::Disconnected, code: String::new(), server: String::new(), ip: String::new() });
+        }
+        if line.contains("Status updated to Connecting") {
+            return Some(ProtonLog { state: State::Connecting, code: String::new(), server: String::new(), ip: String::new() });
+        }
+        if let Some(after) = line.split("Connected to server ").nth(1) {
+            let server = after.split(|c: char| c.is_whitespace() || c == '|').next().unwrap_or("").trim().to_string();
+            let code = parse_proton_server_code(&server).unwrap_or_default();
+            return Some(ProtonLog { state: State::Connected, code, server, ip });
+        }
+        // Fallback for older v3/v4 log format (`Connected to CH#42 (185.159.157.1)`).
+        if line.contains('#') {
+            for tok in line.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | '[' | ']')) {
+                if let Some(code) = parse_proton_server_code(tok) {
+                    if ip.is_empty() {
+                        ip = line.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | ')' | ',' | ':')).find(|t| is_ipv4(t)).unwrap_or("").to_string();
+                    }
+                    return Some(ProtonLog { state: State::Connected, code, server: tok.to_string(), ip });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_newest_proton_log() -> Option<(ProtonLog, bool)> {
+    let candidates = [local_app_data().join("Proton").join("Proton VPN").join("Logs").join("client-logs.txt"), local_app_data().join("ProtonVPN").join("Logs").join("app-logs.txt")];
+    for p in candidates {
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let recent = SystemTime::now().duration_since(mtime).is_ok_and(|d| d < Duration::from_secs(45));
+        if let Some(text) = read_tail(&p, 64 * 1024) {
+            if let Some(parsed) = parse_proton_log_tail(&text) {
+                return Some((parsed, recent));
             }
         }
     }
@@ -1121,24 +1213,36 @@ fn parse_proton_log_tail(text: &str) -> Option<(String, String)> {
 
 fn read_proton(adapters: &[ActiveTunnel], out: &mut Nord) {
     let up = adapters.iter().find(|t| t.provider == Provider::ProtonVpn);
-    let Some(t) = up else { return };
-    out.state = State::Connected;
-    out.protocol = t.protocol.into();
+    let generic_tun = adapters.iter().find(|t| matches!(t.provider, Provider::Generic | Provider::WireGuard) && t.protocol == "WireGuard");
+    let log = read_newest_proton_log();
 
-    let log_candidates = [local_app_data().join("Proton").join("Proton VPN").join("Logs").join("client-logs.txt"), local_app_data().join("ProtonVPN").join("Logs").join("app-logs.txt")];
-    for p in log_candidates {
-        if let Some(text) = read_tail(&p, 48 * 1024) {
-            if let Some((code, ip)) = parse_proton_log_tail(&text) {
-                out.ip = ip;
-                if let Some(c) = find_country(&code) {
-                    out.code = c.code.clone();
-                    out.country = c.name.clone();
-                    (out.lat, out.lon) = (c.lat, c.lon);
-                } else {
-                    out.code = code;
-                }
-                break;
+    let fill_meta = |out: &mut Nord, ls: &ProtonLog| {
+        out.ip = ls.ip.clone();
+        out.server = ls.server.clone();
+        if let Some(c) = find_country(&ls.code) {
+            out.code = c.code.clone();
+            out.country = c.name.clone();
+            (out.lat, out.lon) = (c.lat, c.lon);
+        } else {
+            out.code = ls.code.clone();
+        }
+    };
+
+    if let Some(t) = up {
+        out.state = State::Connected;
+        out.protocol = t.protocol.into();
+        if let Some((ref ls, _)) = log {
+            if ls.state == State::Connected {
+                fill_meta(out, ls);
             }
+        }
+    } else if let Some((ref ls, recent)) = log {
+        if ls.state == State::Connected && generic_tun.is_some() {
+            out.state = State::Connected;
+            out.protocol = "ProTUN".into();
+            fill_meta(out, ls);
+        } else if ls.state == State::Connecting && recent {
+            out.state = State::Connecting;
         }
     }
 }
@@ -1284,8 +1388,19 @@ pub fn read() -> Nord {
 /// Reads the live state for `preferred` provider, or auto-selects the active/best installed VPN.
 pub fn read_preferred(preferred: Option<Provider>) -> Nord {
     let mut providers = installed_providers();
-    let adapters = scan_adapters();
+    let mut adapters = scan_adapters();
     let proxy = read_proxy();
+
+    // Proton VPN v5's ProTUN engine creates an ephemeral WinTUN interface that may report a generic alias.
+    if providers.contains(&Provider::ProtonVpn) && !adapters.iter().any(|t| t.provider == Provider::ProtonVpn) {
+        if let Some(t) = adapters.iter_mut().find(|t| matches!(t.provider, Provider::Generic | Provider::WireGuard) && t.protocol == "WireGuard") {
+            if read_newest_proton_log().is_some_and(|(ls, _)| ls.state == State::Connected) {
+                t.provider = Provider::ProtonVpn;
+                t.brand = "Proton VPN";
+                t.protocol = "ProTUN";
+            }
+        }
+    }
 
     // Ensure any active adapter's provider is represented in the detected provider list.
     for t in &adapters {
@@ -1340,7 +1455,7 @@ pub fn connect_quick_for(provider: Provider) -> bool {
     match provider {
         Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c"])),
         Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["connect"])),
-        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardConnectButton", "ConnectionCardChangeServerComponent"]) || open_app_for(Provider::ProtonVpn),
+        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardConnectButton", "Connect_to_Fastest", "ConnectionCardChangeServerComponent"]) || open_app_for(Provider::ProtonVpn),
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", "best"])),
         Provider::Tailscale => {
             let Some(cli) = tailscale_cli() else { return false };
@@ -1440,6 +1555,7 @@ mod tests {
         assert_eq!(classify_adapter("NordLynx", "NordLynx Tunnel").map(|t| t.provider), Some(Provider::NordVpn));
         assert_eq!(classify_adapter("Mullvad", "Mullvad Tunnel").map(|t| t.provider), Some(Provider::Mullvad));
         assert_eq!(classify_adapter("ProtonVPN", "ProtonVPN Tunnel").map(|t| t.provider), Some(Provider::ProtonVpn));
+        assert_eq!(classify_adapter("ProTUN", "Wintun Userspace Tunnel").map(|t| (t.provider, t.protocol)), Some((Provider::ProtonVpn, "ProTUN")));
         assert_eq!(classify_adapter("Tailscale", "Tailscale Tunnel").map(|t| t.provider), Some(Provider::Tailscale));
         assert_eq!(classify_adapter("SurfsharkWireGuard", "Wintun").map(|t| t.brand), Some("Surfshark"));
         assert_eq!(classify_adapter("CloudflareWARP", "Cloudflare WARP").map(|t| t.brand), Some("Cloudflare WARP"));
@@ -1464,7 +1580,16 @@ mod tests {
         assert_eq!(parsed.city_to_country.get("paris").map(String::as_str), Some("France"));
 
         let pr = "2026-12-31 INFO Connected to CH#42 (185.159.157.1)";
-        assert_eq!(parse_proton_log_tail(pr), Some(("CH".into(), "185.159.157.1".into())));
+        assert_eq!(parse_proton_log_tail(pr), Some(ProtonLog { state: State::Connected, code: "CH".into(), server: "CH#42".into(), ip: "185.159.157.1".into() }));
+
+        let pr_v5 = "2027-01-01T00:04:09.056Z | INFO | CONN.CONNECT:TRIGGER | [CONNECTION_PROCESS] Status updated to Connected. Connected to server NL-FREE#228\n2027-01-01T00:04:09.065Z | INFO | PROCESS.COMM | Received connection details change while connected to server with IPv4 '80.79.6.92' IPv6 '-''";
+        assert_eq!(parse_proton_log_tail(pr_v5), Some(ProtonLog { state: State::Connected, code: "NL".into(), server: "NL-FREE#228".into(), ip: "80.79.6.92".into() }));
+        assert_eq!(parse_proton_server_code("US-CA#12"), Some("US".into()));
+        assert_eq!(parse_proton_server_code("CH-US#1"), Some("US".into()));
+        assert_eq!(parse_proton_server_code("CH-FREE#10"), Some("CH".into()));
+
+        let pr_disc = format!("{pr_v5}\n2027-01-01T00:04:48.850Z | INFO | CONN.CONNECT:TRIGGER | [CONNECTION_PROCESS] Status updated to Disconnected.");
+        assert_eq!(parse_proton_log_tail(&pr_disc).map(|l| l.state), Some(State::Disconnected));
 
         let ts = r#"{"ExitNodeStatus":{"ID":"n1","Online":true,"TailscaleIPs":["100.64.0.1/32"]},"Peer":{"k":{"ID":"n1","HostName":"jp-tyo","ExitNodeOption":true,"TailscaleIPs":["100.64.0.1"],"Location":{"Country":"Japan","CountryCode":"JP","City":"Tokyo"}}}}"#;
         let (st, co, code, ci, ip, list) = parse_tailscale_status(ts);

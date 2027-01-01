@@ -414,8 +414,22 @@ fn draw_map_chrome(ui: &mut Ui, right: Rect, state: NordConn, active_country: &s
     };
     let bw = (ui.p.measure(btn_label, 12.5, 600).ceil() + 26.0).clamp(88.0, 142.0);
     let btn = hq.cut_right(bw).center(bw, 30.0);
-    hq.cut_right(10.0);
+    hq.cut_right(8.0);
     ui.button(btn, None, btn_label, btn_kind, btn_act);
+
+    // Quick in-panel provider switcher when multiple VPN clients are installed (e.g. NordVPN + Proton VPN).
+    if st.nord.nord.providers.len() > 1 {
+        let cur_idx = st.nord.nord.providers.iter().position(|&p| p == st.nord.nord.provider).unwrap_or(0);
+        let next_prov = st.nord.nord.providers[(cur_idx + 1) % st.nord.nord.providers.len()];
+        let pill_txt = format!("{prov_name} ⇄");
+        let pw = (ui.p.measure(&pill_txt, 11.0, 600).ceil() + 18.0).clamp(72.0, 116.0);
+        let pr = hq.cut_right(pw).center(pw, 24.0);
+        hq.cut_right(8.0);
+        ui.p.fill(pr, 12.0, c.well);
+        let tip = format!("{} {}", loc("Switch to", "Passer à"), next_prov.label());
+        ui.spot(pr, &tip, 12.0, Act::NordProvider(next_prov));
+        ui.center(&pill_txt, pr, 11.0, 600, c.dim);
+    }
 
     let badge = hq.cut_left(30.0).center(28.0, 28.0);
     ui.p.fill(badge, 14.0, active_tint.alpha(if state == NordConn::Disconnected { 0.14 } else { 0.22 }));
