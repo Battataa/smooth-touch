@@ -822,13 +822,15 @@ impl Glass {
         let c = &self.gfx.compositor;
         match (&s.backdrop, s.liquid) {
             (Backdrop::Live, Some(liq)) => {
-                // When we have a live desktop capture, keep `backdrop` completely transparent so
-                // neither `frost == 0` nor `frost > 0` picks up muddy DWM Acrylic underneath.
-                // Our `lens` layer handles both clear refraction and Figma/iOS Gaussian frost.
+                // When we have a live desktop capture, keep `backdrop` completely hidden so
+                // neither `frost == 0` nor `frost > 0` picks up muddy DWM Acrylic underneath
+                // and DWM skips compositing an unused backdrop layer on every island/panel.
                 if liq.frost <= 0.01 || s.raw_wall.is_some() {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK.alpha(0.0)))?)?;
                     self.backdrop.SetOpacity(0.0)?;
+                    self.backdrop.SetIsVisible(false)?;
                 } else {
+                    self.backdrop.SetIsVisible(true)?;
                     let host: CompositionBrush = c.CreateHostBackdropBrush()?.cast()?;
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
                     let mut node: IGraphicsEffectSource = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.6 } else { 1.38 }).cast()?;
@@ -849,7 +851,9 @@ impl Glass {
                 if s.frost_blur <= 0.01 {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK.alpha(0.0)))?)?;
                     self.backdrop.SetOpacity(0.0)?;
+                    self.backdrop.SetIsVisible(false)?;
                 } else if let Ok(host) = c.CreateHostBackdropBrush() {
+                    self.backdrop.SetIsVisible(true)?;
                     let host: CompositionBrush = host.cast()?;
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
                     let mut node: IGraphicsEffectSource = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 }).cast()?;
@@ -863,15 +867,18 @@ impl Glass {
                     self.backdrop.SetBrush(&brush)?;
                     self.backdrop.SetOpacity((s.frost_blur / (16.0 * s.scale)).clamp(0.12, 1.0))?;
                 } else {
+                    self.backdrop.SetIsVisible(true)?;
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                     self.backdrop.SetOpacity(1.0)?;
                 }
             }
             (Backdrop::Wallpaper(b), _) => {
+                self.backdrop.SetIsVisible(true)?;
                 self.backdrop.SetBrush(b)?;
                 self.backdrop.SetOpacity(1.0)?;
             }
             (Backdrop::Solid, _) => {
+                self.backdrop.SetIsVisible(true)?;
                 self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 self.backdrop.SetOpacity(1.0)?;
             }

@@ -512,7 +512,7 @@ mod tests {
     }
     #[test]
     fn a_strip_lies_along_its_edge_and_is_known_when_it_is_lost() {
-        let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };
+        let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, hz: 60, primary: false };
         let all = (-1920, 120, 0, 1320);
         // The strip, the work area with just that taken off, and one where another bar took more.
         for (edge, strip, exact, more) in [

@@ -1133,7 +1133,7 @@ mod tests {
     }
     #[test]
     fn the_next_screen_goes_round() {
-        let at = |id: isize, x: i32| crate::util::Monitor { id, name: String::new(), x, y: 0, w: 1920, h: 1080, scale: 1.0, primary: x == 0 };
+        let at = |id: isize, x: i32| crate::util::Monitor { id, name: String::new(), x, y: 0, w: 1920, h: 1080, scale: 1.0, hz: 60, primary: x == 0 };
         // The one on the left was plugged in last.
         let all = [at(1, 0), at(2, 1920), at(3, -1920)];
         let to = |from, right| beside(&all, from, right).map(|m| m.id);

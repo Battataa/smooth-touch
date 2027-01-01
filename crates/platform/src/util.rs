@@ -321,7 +321,24 @@ pub struct Monitor {
     pub w: i32,
     pub h: i32,
     pub scale: f32,
+    pub hz: u32,
     pub primary: bool,
+}
+impl Monitor {
+    /// One display frame interval matching this monitor's active refresh rate.
+    pub fn frame_period(&self) -> std::time::Duration {
+        let hz = self.hz.clamp(24, 500) as f64;
+        std::time::Duration::from_micros((1_000_000.0 / hz).round() as u64)
+    }
+}
+fn monitor_hz(device: &[u16]) -> u32 {
+    let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let ok = unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() };
+    if ok && dm.dmDisplayFrequency > 1 {
+        dm.dmDisplayFrequency
+    } else {
+        60
+    }
 }
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -341,6 +358,7 @@ pub fn monitors() -> Vec<Monitor> {
                     w: r.right - r.left,
                     h: r.bottom - r.top,
                     scale: dx as f32 / 96.0,
+                    hz: monitor_hz(&i.szDevice),
                     primary: i.monitorInfo.dwFlags & 1 != 0,
                 });
             }
@@ -809,5 +827,13 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn frame_period_matches_monitor_hz() {
+        let m = |hz| super::Monitor { id: 0, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, hz, primary: true };
+        assert_eq!(m(60).frame_period(), std::time::Duration::from_micros(16_667));
+        assert_eq!(m(120).frame_period(), std::time::Duration::from_micros(8_333));
+        assert_eq!(m(144).frame_period(), std::time::Duration::from_micros(6_944));
+        assert_eq!(m(0).frame_period(), std::time::Duration::from_micros(41_667));
     }
 }

@@ -69,8 +69,82 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
         return image::load(key, SIZE.load(Relaxed).max(96) as u32).ok().map(round);
     }
+    let size = SIZE.load(Relaxed);
+    let light = LIGHT.load(Relaxed);
+    let rounded = ROUND.load(Relaxed);
+    // Persistent PNG cache on disk so restarts skip slow Shell/MSIX icon extraction.
+    let cache = cache_path(key, size, light, rounded);
+    if let Some(p) = cache.as_ref().and_then(|c| load_cached(c, key)) {
+        return Some(p);
+    }
     // Without an icon in the program Windows would only give a blank one.
     let own = window.filter(|_| matches!(ext.as_str(), "exe" | "lnk") && !apps::has_icon(key)).and_then(wins::icon);
-    let app = || apps::icon(key, SIZE.load(Relaxed), LIGHT.load(Relaxed));
-    own.or_else(app).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon)).map(round)
+    let app = || apps::icon(key, size, light);
+    let pix = own.or_else(app).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon)).map(round)?;
+    if let Some(path) = cache {
+        save_cached(&path, &pix);
+    }
+    Some(pix)
+}
+
+fn cache_dir() -> std::path::PathBuf {
+    smooth_platform::util::data_dir().join("cache").join("icons")
+}
+
+fn cache_hash(key: &str, size: i32, light: bool, rounded: bool) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(key.as_bytes());
+    mix(&size.to_le_bytes());
+    mix(&[light as u8, rounded as u8]);
+    h
+}
+
+fn cache_path(key: &str, size: i32, light: bool, rounded: bool) -> Option<std::path::PathBuf> {
+    if key.is_empty() {
+        return None;
+    }
+    Some(cache_dir().join(format!("{:016x}.png", cache_hash(key, size, light, rounded))))
+}
+
+fn load_cached(cache: &std::path::Path, key: &str) -> Option<Pixels> {
+    let meta = std::fs::metadata(cache).ok()?;
+    let cached_at = meta.modified().ok()?;
+    // Invalidate if the target executable/shortcut on disk was updated after caching.
+    if key.contains(":\\") {
+        if let Ok(src) = std::fs::metadata(key).and_then(|m| m.modified()) {
+            if src > cached_at {
+                return None;
+            }
+        }
+    }
+    let bytes = std::fs::read(cache).ok()?;
+    image::decode(&bytes, 0).ok()
+}
+
+fn save_cached(cache: &std::path::Path, pix: &Pixels) {
+    if let Ok(bytes) = image::png(pix) {
+        let _ = smooth_core::store::write_atomic(cache, &bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_cache_hash_distinguishes_variants() {
+        let a = cache_hash("app.exe", 64, false, false);
+        let b = cache_hash("app.exe", 64, true, false);
+        let c = cache_hash("app.exe", 96, false, false);
+        let d = cache_hash("app.exe", 64, false, true);
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
+    }
 }

@@ -1327,8 +1327,9 @@ impl App {
             }
             Tick::Discord => {
                 if self.st.cfg.bar.zone(Island::Discord).is_some() {
-                    self.discord(os::discord::Cmd::Look { all: crate::views::discord::open(self.panel()) });
-                    self.later(Tick::Discord, 500);
+                    let open = crate::views::discord::open(self.panel());
+                    self.discord(os::discord::Cmd::Look { all: open });
+                    self.later(Tick::Discord, if open { 500 } else { 1000 });
                 }
             }
             Tick::Nord => {
@@ -1336,7 +1337,15 @@ impl App {
                 if self.st.cfg.bar.zone(Island::Vpn).is_some() || open {
                     jobs::nord(&self.link, self.st.nord.preferred);
                     let fast = open || self.st.nord.pending.as_ref().is_some_and(|p| Instant::now() < p.2);
-                    self.later(Tick::Nord, if fast { 600 } else { 3000 });
+                    let on_battery = self.st.battery.as_ref().is_some_and(|b| !b.plugged);
+                    let ms = if fast {
+                        600
+                    } else if on_battery {
+                        10_000
+                    } else {
+                        5_000
+                    };
+                    self.later(Tick::Nord, ms);
                 }
             }
             Tick::PassClear => {
@@ -1527,6 +1536,8 @@ impl App {
                         return self.later(Tick::Rest, soon.as_millis() as u64 + 1);
                     }
                     self.rested = Some(Instant::now());
+                    smooth_compose::liquid_gpu::LiquidGpu::rest();
+                    self.gfx.trim();
                     util::give_back();
                     util::thread("rest", util::rest);
                 }

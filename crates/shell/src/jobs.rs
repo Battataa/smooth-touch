@@ -1344,8 +1344,8 @@ struct Magnifiers {
 }
 impl Magnifiers {
     const LINGER: Duration = Duration::from_secs(20);
-    /// So many in all, and one for each further screen.
-    const MOST: usize = 3;
+    /// So many in all, and one for each further screen. Capped at 2 to keep DWM memory low.
+    const MOST: usize = 2;
     fn new(exclude: &[isize]) -> Self {
         Self { all: Pool::take(exclude).into_iter().collect(), ..Default::default() }
     }
@@ -1545,7 +1545,7 @@ fn glass_loop(link: &Link) {
                 }
                 // Long enough to cost next to nothing, short enough that nobody sees the glass start late.
                 // The bar is always there, and is told when windows move. A panel lies over things that change by themselves.
-                let rest = if slot == 0 { Duration::from_millis(if battery { 220 } else { 100 }) } else { Duration::from_millis(if battery { 80 } else { 40 }) };
+                let rest = if slot == 0 { Duration::from_millis(if battery { 280 } else { 150 }) } else { Duration::from_millis(if battery { 90 } else { 50 }) };
                 let pace = Pace::new(moving, rest);
                 let eye = eyes.entry((id, slot)).or_insert_with(|| Eye { area, caps: Default::default(), last: vec![], spare: vec![], pace, rush: Rush::default(), due: start, roomy: None });
                 let smaller = eye.area != area && live::holds(eye.area, area);
@@ -1593,7 +1593,10 @@ fn glass_loop(link: &Link) {
                         eye.rush.changed(began.elapsed());
                     }
                     let step = eye.pace.next(news.is_some());
-                    eye.due = if again { start } else { start + if battery { step.max(moving) } else { step } };
+                    // Floor to `moving` (60 FPS on AC, 30 FPS on battery) so `Duration::ZERO` never
+                    // turns MagCapture into an uncapped CPU/DWM tight loop during streaming/scrolling.
+                    let floor = if !dragged && slot == 0 && places[1].is_none() { moving.max(Duration::from_millis(if battery { 40 } else { 25 })) } else { moving };
+                    eye.due = if again { start + Duration::from_millis(8) } else { start + step.max(floor) };
                 }
                 next = next.min(eye.due);
             }
@@ -1613,8 +1616,8 @@ fn glass_loop(link: &Link) {
             }
         }
         let wait = next.saturating_duration_since(Instant::now());
-        // Never request 1 ms Windows timer resolution on battery; keeps Snapdragon/ARM64 idle power minimal.
-        let fast = !battery && wait < Duration::from_millis(20);
+        // Only raise Windows' global timer resolution to 1 ms while actively dragging a window on AC.
+        let fast = !battery && dragged && wait < Duration::from_millis(20);
         if fast != exact {
             unsafe {
                 if fast {

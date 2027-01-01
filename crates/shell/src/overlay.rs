@@ -2143,6 +2143,7 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
+        let frame = self.m.frame_period();
         for s in self
             .bar
             .iter_mut()
@@ -2150,12 +2151,12 @@ impl Overlay {
             .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten())
             .chain(self.notif_islands.iter_mut().map(|e| &mut e.surface))
         {
-            soon(s.tick(now));
+            soon(s.tick(now, frame));
         }
         soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
         let mut gone = false;
         self.leaving.retain_mut(|(s, c)| {
-            let t = s.tick(now);
+            let t = s.tick(now, frame);
             soon(t);
             // A surface on its way out lives until its glass is hidden.
             let keep = s.glass.leaving();
@@ -2180,7 +2181,7 @@ impl Overlay {
             if !list.is_empty() {
                 self.thumbs_fade = Some((now, Duration::ZERO, THUMBS_IN));
                 self.thumbs.show_opacity(&list, 9.0 * self.scale, 0.0);
-                soon(Some(now + Duration::from_millis(8)));
+                soon(Some(now + frame));
             }
         } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || recut || self.thumbs_fade.is_some()) {
             let alpha = self.thumb_alpha(now);
@@ -2189,7 +2190,7 @@ impl Overlay {
                 self.thumbs_fade = None;
             }
             if moving || self.thumbs_fade.is_some() {
-                soon(Some(now + Duration::from_millis(8)));
+                soon(Some(now + frame));
             }
         }
         soon(self.thumbs_at);
@@ -2423,7 +2424,7 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         // Beside all screens, and out of sight there too.
-        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, primary: true };
+        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, hz: 60, primary: true };
         let gfx = easel.gfx.clone();
         let motion = Motion { style: smooth_motion::Style::Springy, speed: smooth_motion::Speed::Normal, reduced: false };
         let what = What::Settings(crate::state::Page::General);
@@ -2466,7 +2467,7 @@ mod tests {
             st.steam.games.push(smooth_core::steam::Game { id: i.to_string(), name: format!("Game {i:02}"), installed: true, ..Default::default() });
         }
         st.cfg.steam.order = (0..24).map(|i| i.to_string()).collect();
-        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, primary: true };
+        let m = Monitor { id: 7, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.0, hz: 60, primary: true };
         let gfx = easel.gfx.clone();
         let motion = Motion { style: smooth_motion::Style::Springy, speed: smooth_motion::Speed::Normal, reduced: false };
         let shown = Shown { panel: Some(Panel { what: What::Widget(Island::Steam), monitor: 7, from: Rect::default(), at: None }), ..Default::default() };

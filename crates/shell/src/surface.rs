@@ -2024,7 +2024,7 @@ impl Surface {
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
     }
-    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+    pub fn tick(&mut self, now: Instant, frame: Duration) -> Option<Instant> {
         let glass = &self.glass;
         self.old.retain(|o| {
             if now >= o.until {
@@ -2042,8 +2042,8 @@ impl Surface {
         }
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
-        // Cards that pass each other change their order on the way.
-        let c = self.page.fan.as_mut().is_some_and(|f| f.deck.tick(now).unwrap_or(false)).then(|| now + Duration::from_millis(4));
+        // Cards that pass each other change their order on the way; pace to this monitor's refresh rate.
+        let c = self.page.fan.as_mut().is_some_and(|f| f.deck.tick(now).unwrap_or(false)).then(|| now + frame);
         self.old.iter().map(|o| o.until).chain(self.cut).chain(a).chain(b).chain(c).min()
     }
 }
