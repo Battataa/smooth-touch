@@ -379,6 +379,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Steam => "Steam",
         Island::Discord => "Discord",
         Island::Vpn => "VPN",
+        Island::Pass => "Passwords",
         Island::Utility => tr("Tablet utility island"),
     }
 }
@@ -1172,6 +1173,14 @@ fn steam(l: &mut List) {
         "Live VPN status and interactive country map on the bar (NordVPN, Mullvad, Tailscale, Windscribe, Proton VPN, WireGuard…)",
         on,
         Act::Set(Rc::new(move |c| c.bar.put(Island::Vpn, (!on).then_some(Zone::Middle)))),
+    );
+    l.section("Passwords");
+    let on = cfg.bar.zone(Island::Pass).is_some();
+    l.switch(
+        island_name(Island::Pass),
+        "Zero-storage password manager bridge (Proton Pass, NordPass, Dashlane, 1Password, Bitwarden) & local CSPRNG generator",
+        on,
+        Act::Set(Rc::new(move |c| c.bar.put(Island::Pass, (!on).then_some(Zone::Middle)))),
     );
     l.section(tr("Network"));
     let on = cfg.bar.zone(Island::Network).is_some();

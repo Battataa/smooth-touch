@@ -32,6 +32,7 @@ pub mod nordvpn;
 pub mod notify;
 pub mod ocr;
 pub mod opencode;
+pub mod pass;
 pub mod peripherals;
 pub mod place;
 pub mod pointer;

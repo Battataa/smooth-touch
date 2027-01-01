@@ -139,6 +139,7 @@ pub enum Tick {
     Steam,
     Discord,
     Nord,
+    PassClear,
     /// Has somebody else changed the settings file?
     Reread,
     /// Is there a new version?
@@ -1327,6 +1328,19 @@ impl App {
                     self.later(Tick::Nord, if fast { 600 } else { 3000 });
                 }
             }
+            Tick::PassClear => {
+                let now = Instant::now();
+                if let Some((seq, _, until)) = self.st.pass.copied {
+                    if now >= until {
+                        let _ = os::clipboard::clear_if_unchanged(self.link_host(), seq);
+                        self.st.pass.copied = None;
+                        self.dirty |= topic::VIEW | topic::PRIVACY;
+                    } else {
+                        self.dirty |= topic::VIEW | topic::PRIVACY;
+                        self.later(Tick::PassClear, 1000);
+                    }
+                }
+            }
             Tick::Steam => {
                 if self.st.cfg.bar.zone(Island::Steam).is_some() {
                     jobs::steam(&self.link);
@@ -2251,6 +2265,20 @@ impl App {
                 }
             }
             // During a download there are many of these, and one look a second is enough.
+            Msg::PassLoaded(snap) => {
+                st.pass.loading = false;
+                st.pass.snap = snap;
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Msg::PassCopied { label, seq } => {
+                if let Some(seq) = seq {
+                    st.pass.copied = Some((seq, label, Instant::now() + Duration::from_secs(20)));
+                    self.later(Tick::PassClear, 1000);
+                    self.dirty |= topic::VIEW | topic::PRIVACY;
+                } else {
+                    self.say(tr("That did not work"), "");
+                }
+            }
             Msg::SteamChanged => {
                 if st.cfg.bar.zone(Island::Steam).is_some() && !self.waiting(Tick::Steam) {
                     self.after(Tick::Steam, 1000);
@@ -3882,6 +3910,16 @@ impl App {
                 }
                 self.later(Tick::Nord, 0);
             }
+            What::Widget(Island::Pass) => {
+                self.st.drafts.insert(Field::Pass, TextBox::default());
+                self.st.pass.ensure_generated();
+                if self.st.pass.tab == PassTab::Vault {
+                    self.set_field(Some(Field::Pass));
+                }
+                self.st.pass.loading = true;
+                jobs::pass_load(&self.link, self.st.pass.preferred);
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
             What::Widget(Island::Steam) => {
                 // Steam may have fetched a cover since it was looked for.
                 self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
@@ -3941,6 +3979,10 @@ impl App {
         match p.what {
             What::Switcher => self.clear_switch(),
             What::Start => self.theirs.closed(),
+            What::Widget(Island::Pass) => {
+                self.st.pass.purge();
+                self.st.drafts.remove(&Field::Pass);
+            }
             _ => {}
         }
         self.commit_field();

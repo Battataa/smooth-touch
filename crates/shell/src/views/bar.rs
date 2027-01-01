@@ -432,7 +432,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Vpn | Island::Utility => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Discord | Island::Vpn | Island::Pass | Island::Utility => None,
     }
 }
 
@@ -892,6 +892,37 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if let Some(ui) = &mut f.ui {
                 if let Some(s) = ui.out.spots.last_mut() {
                     s.alt = Act::Open(What::Menu(Menu::Vpn));
+                }
+            }
+            return f.gap(EDGE);
+        }
+        Island::Pass => {
+            use smooth_platform::pass::VaultStatus;
+            let mgr = st.pass.snap.manager.label();
+            let det = super::pass::detail(st);
+            let tip = format!("{mgr} · {det}");
+            let counting = st.pass.copied.as_ref().is_some_and(|(_, _, until)| std::time::Instant::now() < *until);
+            let ready = st.pass.snap.status == VaultStatus::Ready;
+            f.gap(EDGE);
+            chunk(f, st, mgr, det, Some(tip), Act::Toggle(What::Widget(Island::Pass)), &mut |f| {
+                f.add(24.0, |ui, r| {
+                    let col = if counting {
+                        ui.c.good
+                    } else if ready {
+                        ui.c.text
+                    } else {
+                        ui.c.dim
+                    };
+                    super::pass::draw_pass_mark(ui, r, col);
+                    if counting || ready {
+                        let dot = if counting { ui.c.good } else { ui.c.accent };
+                        ui.p.circle(r.cx() + 7.0, r.cy() + 5.5, 2.3, dot);
+                    }
+                });
+            });
+            if let Some(ui) = &mut f.ui {
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.alt = Act::Open(What::Menu(Menu::Pass));
                 }
             }
             return f.gap(EDGE);

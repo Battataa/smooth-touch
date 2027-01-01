@@ -250,6 +250,21 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 pub fn write_secret(owner: isize, t: &str) -> bool {
     write_as(owner, &Clip::Text(t.into()), true)
 }
+/// Monotonic Windows clipboard sequence counter (used to auto-clear secrets without wiping newer copies).
+pub fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+/// Empties the clipboard only if its sequence number still matches `expected_seq`.
+pub fn clear_if_unchanged(owner: isize, expected_seq: u32) -> bool {
+    if expected_seq == 0 || sequence() != expected_seq {
+        return false;
+    }
+    let Some(_open) = Open::new(owner) else { return false };
+    if sequence() != expected_seq {
+        return false;
+    }
+    unsafe { EmptyClipboard().is_ok() }
+}
 fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };

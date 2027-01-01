@@ -1239,6 +1239,133 @@ impl App {
                     let _ = smooth_platform::nordvpn::open_app_for(prov);
                 });
             }
+            Act::PassTab(tab) => {
+                self.st.pass.tab = tab;
+                if tab == PassTab::Generator {
+                    self.st.pass.ensure_generated();
+                    self.set_field(None);
+                } else {
+                    self.set_field(Some(Field::Pass));
+                }
+                self.dirty |= topic::VIEW | topic::PRIVACY | topic::EDIT;
+            }
+            Act::PassRefresh => {
+                self.st.pass.loading = true;
+                crate::jobs::pass_load(&self.link, self.st.pass.preferred);
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassLock => {
+                self.st.pass.purge();
+                self.st.drafts.remove(&Field::Pass);
+                if let Some((seq, _, _)) = self.st.pass.copied.take() {
+                    let _ = smooth_platform::clipboard::clear_if_unchanged(self.link_host(), seq);
+                }
+                self.close(false);
+                self.dirty |= topic::VIEW | topic::PRIVACY | topic::EDIT;
+            }
+            Act::PassManager(mgr) => {
+                self.st.pass.preferred = Some(mgr);
+                self.st.pass.loading = true;
+                crate::jobs::pass_load(&self.link, Some(mgr));
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassCopy(idx, kind) => {
+                let Some(item) = self.st.pass.snap.items.get(idx).cloned() else { return };
+                let mgr = self.st.pass.snap.manager;
+                let owner = self.link_host();
+                let fr = smooth_core::i18n::language_code() == "fr";
+                let label = match kind {
+                    smooth_platform::pass::SecretKind::Username => {
+                        if fr {
+                            "Identifiant"
+                        } else {
+                            "Username"
+                        }
+                    }
+                    smooth_platform::pass::SecretKind::Password => {
+                        if fr {
+                            "Mot de passe"
+                        } else {
+                            "Password"
+                        }
+                    }
+                    smooth_platform::pass::SecretKind::Totp => {
+                        if fr {
+                            "Code 2FA"
+                        } else {
+                            "2FA code"
+                        }
+                    }
+                }
+                .to_string();
+                let link = self.link.clone();
+                util::thread("pass-secret", move || {
+                    let seq = smooth_platform::pass::copy_secret(owner, mgr, &item, kind);
+                    link.send(crate::jobs::Msg::PassCopied { label, seq });
+                });
+            }
+            Act::PassClearClip => {
+                if let Some((seq, _, _)) = self.st.pass.copied.take() {
+                    let _ = smooth_platform::clipboard::clear_if_unchanged(self.link_host(), seq);
+                }
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassLogin => {
+                let mgr = self.st.pass.snap.manager;
+                util::thread("pass-login", move || {
+                    let _ = smooth_platform::pass::open_login_terminal(mgr);
+                });
+            }
+            Act::PassOpenApp => {
+                let mgr = self.st.pass.snap.manager;
+                self.close(false);
+                util::thread("pass-app", move || {
+                    let _ = smooth_platform::pass::open_desktop_app(mgr);
+                });
+            }
+            Act::PassRegen => {
+                self.st.pass.regen();
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassCopyGen => {
+                self.st.pass.ensure_generated();
+                let seq = smooth_platform::pass::copy_generated(self.link_host(), &self.st.pass.generated);
+                if let Some(seq) = seq {
+                    let lbl = if smooth_core::i18n::language_code() == "fr" { "Mot de passe" } else { "Password" };
+                    self.st.pass.copied = Some((seq, lbl.into(), Instant::now() + Duration::from_secs(20)));
+                    self.later(crate::app::Tick::PassClear, 1000);
+                    self.dirty |= topic::VIEW | topic::PRIVACY;
+                } else {
+                    self.say(tr("That did not work"), "");
+                }
+            }
+            Act::PassGenMode(passphrase) => {
+                self.st.pass.gen_opts.passphrase = passphrase;
+                self.st.pass.regen();
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassGenStep(delta) => {
+                let o = &mut self.st.pass.gen_opts;
+                if o.passphrase {
+                    o.words = (o.words as i32 + delta).clamp(3, 8) as usize;
+                } else {
+                    o.length = (o.length as i32 + delta).clamp(8, 48) as usize;
+                }
+                self.st.pass.regen();
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
+            Act::PassGenToggle(id) => {
+                let o = &mut self.st.pass.gen_opts;
+                match id {
+                    0 => o.upper ^= true,
+                    1 => o.lower ^= true,
+                    2 => o.digits ^= true,
+                    3 => o.symbols ^= true,
+                    _ => {}
+                }
+                self.st.pass.regen();
+                self.dirty |= topic::VIEW | topic::PRIVACY;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -1578,6 +1705,11 @@ impl App {
             Field::Vpn => {
                 if let Some(country) = crate::views::vpn::first_match(&self.st) {
                     self.act(Act::NordCountry(country), self.keyboard());
+                }
+            }
+            Field::Pass => {
+                if let Some(idx) = crate::views::pass::first_match(&self.st) {
+                    self.act(Act::PassCopy(idx, smooth_platform::pass::SecretKind::Password), self.keyboard());
                 }
             }
             Field::ProxyServer | Field::ProxyBypass => self.act(Act::NordProxyApply, self.keyboard()),

@@ -652,6 +652,62 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.nord.view = reg.bounds();
             What::Widget(Island::Vpn)
         }
+        "pass" | "pass-gen" => {
+            use os::pass::{Item, Manager, Snapshot, VaultStatus};
+            st.pass.tab = if name == "pass-gen" { PassTab::Generator } else { PassTab::Vault };
+            st.pass.snap = Snapshot {
+                manager: Manager::ProtonPass,
+                managers: vec![Manager::ProtonPass, Manager::NordPass],
+                status: VaultStatus::Ready,
+                account: "adame@proton.me".into(),
+                items: vec![
+                    Item {
+                        id: "1".into(),
+                        vault_id: "v1".into(),
+                        vault_name: "Personal".into(),
+                        title: "GitHub".into(),
+                        username: "adame@proton.me".into(),
+                        url: "github.com".into(),
+                        kind: "login".into(),
+                        has_totp: true,
+                    },
+                    Item {
+                        id: "2".into(),
+                        vault_id: "v1".into(),
+                        vault_name: "Personal".into(),
+                        title: "Discord".into(),
+                        username: "adame".into(),
+                        url: "discord.com".into(),
+                        kind: "login".into(),
+                        has_totp: true,
+                    },
+                    Item {
+                        id: "3".into(),
+                        vault_id: "v1".into(),
+                        vault_name: "Personal".into(),
+                        title: "Proton Mail".into(),
+                        username: "adame@proton.me".into(),
+                        url: "mail.proton.me".into(),
+                        kind: "login".into(),
+                        has_totp: false,
+                    },
+                    Item {
+                        id: "4".into(),
+                        vault_id: "v1".into(),
+                        vault_name: "Work".into(),
+                        title: "Cloudflare".into(),
+                        username: "ops@example.com".into(),
+                        url: "dash.cloudflare.com".into(),
+                        kind: "login".into(),
+                        has_totp: true,
+                    },
+                ],
+                error: String::new(),
+            };
+            st.pass.ensure_generated();
+            st.pass.copied = Some((1, "Password".into(), std::time::Instant::now() + std::time::Duration::from_secs(17)));
+            What::Widget(Island::Pass)
+        }
         "menu-steam-status" => {
             games(st);
             What::Menu(Menu::Status)

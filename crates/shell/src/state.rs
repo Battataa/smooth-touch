@@ -199,6 +199,8 @@ pub enum Menu {
     Emoji,
     /// NordVPN quick actions and recent countries.
     Vpn,
+    /// Password manager quick actions (generator, lock/wipe, switch manager).
+    Pass,
     /// The calendars to choose from, for the months and as the second one.
     Calendar,
     SecondCalendar,
@@ -294,6 +296,56 @@ pub struct Discord {
     pub recent: Vec<smooth_core::discord::Chat>,
     /// What the servers look like, by name.
     pub pictures: HashMap<String, Rc<Bitmap>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PassTab {
+    #[default]
+    Vault,
+    Generator,
+}
+
+/// Volatile in-memory state for the zero-storage Password Manager island.
+/// Never caches passwords; wipes generated preview & vault metadata on close/lock.
+pub struct PassState {
+    pub snap: smooth_platform::pass::Snapshot,
+    pub preferred: Option<smooth_platform::pass::Manager>,
+    pub tab: PassTab,
+    pub loading: bool,
+    pub gen_opts: smooth_platform::pass::GenOpts,
+    pub generated: String,
+    /// `(clipboard_seq, label, clear_at)` for 20-second private clipboard auto-clear.
+    pub copied: Option<(u32, String, Instant)>,
+}
+
+impl Default for PassState {
+    fn default() -> Self {
+        let gen_opts = smooth_platform::pass::GenOpts::default();
+        let generated = smooth_platform::pass::generate(gen_opts);
+        Self { snap: Default::default(), preferred: None, tab: PassTab::Vault, loading: false, gen_opts, generated, copied: None }
+    }
+}
+
+impl PassState {
+    /// Wipes volatile metadata and generated secret preview from RAM (called on close/lock).
+    pub fn purge(&mut self) {
+        self.snap.items.clear();
+        self.snap.account.clear();
+        self.snap.error.clear();
+        smooth_platform::pass::wipe_string(&mut self.generated);
+        self.loading = false;
+    }
+
+    pub fn ensure_generated(&mut self) {
+        if self.generated.is_empty() {
+            self.generated = smooth_platform::pass::generate(self.gen_opts);
+        }
+    }
+
+    pub fn regen(&mut self) {
+        smooth_platform::pass::wipe_string(&mut self.generated);
+        self.generated = smooth_platform::pass::generate(self.gen_opts);
+    }
 }
 
 pub struct NordState {
@@ -453,6 +505,8 @@ pub enum Field {
     Emoji,
     /// Country search inside the NordVPN island panel.
     Vpn,
+    /// Item search inside the zero-storage Passwords island panel.
+    Pass,
     /// Windows system proxy server (`host:port` or `socks5://host:port`).
     ProxyServer,
     /// Windows system proxy bypass list (`localhost;127.*;<local>`).
@@ -620,6 +674,19 @@ pub enum Act {
     NordProxyToggle,
     NordProxyApply,
     NordOpen,
+    PassTab(PassTab),
+    PassRefresh,
+    PassLock,
+    PassManager(smooth_platform::pass::Manager),
+    PassCopy(usize, smooth_platform::pass::SecretKind),
+    PassClearClip,
+    PassLogin,
+    PassOpenApp,
+    PassRegen,
+    PassCopyGen,
+    PassGenMode(bool),
+    PassGenStep(i32),
+    PassGenToggle(u8),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -1139,6 +1206,7 @@ pub struct State {
     pub steam: smooth_core::steam::Library,
     pub discord: Discord,
     pub nord: NordState,
+    pub pass: PassState,
     /// The games that are being played.
     pub playing: Vec<String>,
     /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
@@ -1381,6 +1449,7 @@ impl State {
             steam: Default::default(),
             discord: Default::default(),
             nord: Default::default(),
+            pass: Default::default(),
             steam_status: None,
             playing: vec![],
             lifted: None,

@@ -104,6 +104,11 @@ pub enum Msg {
     Steam(smooth_core::steam::Library),
     Discord(os::discord::Answer),
     Nord(os::nordvpn::Nord),
+    PassLoaded(os::pass::Snapshot),
+    PassCopied {
+        label: String,
+        seq: Option<u32>,
+    },
     /// Steam has written something down.
     SteamChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -523,6 +528,10 @@ pub fn steam(link: &Link) {
 pub fn nord(link: &Link, preferred: Option<os::nordvpn::Provider>) {
     let link = link.clone();
     thread("nordvpn", move || link.send(Msg::Nord(os::nordvpn::read_preferred(preferred))));
+}
+pub fn pass_load(link: &Link, preferred: Option<os::pass::Manager>) {
+    let link = link.clone();
+    thread("pass-cli", move || link.send(Msg::PassLoaded(os::pass::load(preferred))));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();

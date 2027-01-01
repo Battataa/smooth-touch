@@ -1780,6 +1780,7 @@ impl App {
             What::Clips => Some(Field::Clips),
             What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
             What::Widget(smooth_core::config::Island::Vpn) => Some(if self.st.nord.proxy_open { Field::ProxyServer } else { Field::Vpn }),
+            What::Widget(smooth_core::config::Island::Pass) if self.st.pass.tab == PassTab::Vault => Some(Field::Pass),
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }

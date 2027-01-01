@@ -318,6 +318,27 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Pass => {
+            let mut v = vec![i(g::COPY, "Copy generated password", Act::PassCopyGen), i(g::REFRESH, tr("Refresh"), Act::PassRefresh)];
+            if st.pass.copied.is_some() {
+                v.push(bad(g::CLOSE, "Clear clipboard now", Act::PassClearClip));
+            }
+            if st.pass.snap.status == smooth_platform::pass::VaultStatus::Ready {
+                v.push(i(g::LOCK, "Lock & wipe RAM", Act::PassLock));
+            }
+            if st.pass.snap.managers.len() > 1 {
+                v.push(None);
+                for &m in &st.pass.snap.managers {
+                    let on = st.pass.snap.manager == m;
+                    v.push(i(if on { g::CHECK } else { NONE }, m.label(), Act::PassManager(m)));
+                }
+            }
+            if smooth_platform::pass::gui_path(st.pass.snap.manager).is_some() {
+                v.push(None);
+                v.push(i(g::WINDOW, &format!("Open {}", st.pass.snap.manager.label()), Act::PassOpenApp));
+            }
+            v
+        }
         Menu::Screens => {
             let now = st.only().map(|d| &d.key);
             let line = |key: Option<&String>, label: &str| i(if now == key { g::CHECK } else { NONE }, label, Act::Only(key.cloned()));
