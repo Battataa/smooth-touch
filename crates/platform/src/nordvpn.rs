@@ -12,20 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
-use windows::core::{w, BOOL, BSTR, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::core::{w, PCWSTR};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE};
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, CREATE_NO_WINDOW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_InvokePatternId,
-    UIA_ValuePatternId,
-};
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Provider {
@@ -56,11 +48,11 @@ impl Provider {
     }
 
     pub fn can_toggle(self) -> bool {
-        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::ProtonVpn | Provider::Tailscale | Provider::Windscribe)
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
     }
 
     pub fn can_pick_country(self) -> bool {
-        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::ProtonVpn | Provider::Tailscale | Provider::Windscribe)
+        matches!(self, Provider::NordVpn | Provider::Mullvad | Provider::Tailscale | Provider::Windscribe)
     }
 }
 
@@ -988,143 +980,8 @@ fn read_windscribe(adapters: &[ActiveTunnel], out: &mut Nord) {
 }
 
 // ---------------------------------------------------------------------------
-// Proton VPN backend (live logs + plug-and-play WinUI 3 UI Automation control)
+// Proton VPN backend (live adapter + client log status detection)
 // ---------------------------------------------------------------------------
-
-fn find_proton_windows() -> Vec<HWND> {
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != 0 {
-            if let Ok(proc) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
-                let mut buf = [0u16; 512];
-                let mut len = buf.len() as u32;
-                let ok = unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() };
-                let _ = unsafe { CloseHandle(proc) };
-                if ok {
-                    let path = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
-                    if path.ends_with(r"\protonvpn.client.exe") || path.ends_with(r"\protonvpn.exe") {
-                        let out = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-                        out.push(hwnd);
-                    }
-                }
-            }
-        }
-        BOOL(1)
-    }
-    let mut hwnds: Vec<HWND> = Vec::new();
-    unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut hwnds as *mut Vec<HWND> as isize));
-    }
-    hwnds
-}
-
-fn uia_find_by_id(uia: &IUIAutomation, root: &IUIAutomationElement, id: &str) -> Option<IUIAutomationElement> {
-    unsafe {
-        let cond = uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id)).ok()?;
-        root.FindFirst(TreeScope_Descendants, &cond).ok()
-    }
-}
-
-fn uia_invoke(elem: &IUIAutomationElement) -> bool {
-    unsafe { elem.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_ok_and(|p| p.Invoke().is_ok()) }
-}
-
-/// Invokes one of Proton VPN v4's official WinUI 3 AutomationIds silently (works even minimized to tray).
-fn proton_uia_invoke_any(ids: &[&str]) -> bool {
-    let hwnds = find_proton_windows();
-    if hwnds.is_empty() {
-        return false;
-    }
-    unsafe {
-        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let res = (|| -> bool {
-            let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
-            for hwnd in hwnds {
-                let Ok(root) = uia.ElementFromHandle(hwnd) else { continue };
-                for &id in ids {
-                    if let Some(elem) = uia_find_by_id(&uia, &root, id) {
-                        if uia_invoke(&elem) {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        })();
-        if com_ok {
-            CoUninitialize();
-        }
-        res
-    }
-}
-
-/// Plug-and-play country selection on Proton VPN v4/v5 via WinUI 3 UI Automation.
-/// Prefers Proton's language-independent `Connect_to_<ISO2>` buttons, falling back to `SearchTextBox`.
-fn proton_uia_connect_country(country: &str) -> bool {
-    let hwnds = find_proton_windows();
-    if hwnds.is_empty() {
-        return false;
-    }
-    let direct_id = find_country(country).map(|c| format!("Connect_to_{}", c.code.to_ascii_uppercase()));
-    unsafe {
-        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let res = (|| -> bool {
-            let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
-            for hwnd in hwnds {
-                let Ok(root) = uia.ElementFromHandle(hwnd) else { continue };
-                // 1. Direct language-independent button (`Connect_to_FR`, `Connect_to_DE`, …).
-                if let Some(ref aid) = direct_id {
-                    if let Some(btn) = uia_find_by_id(&uia, &root, aid) {
-                        if uia_invoke(&btn) {
-                            return true;
-                        }
-                    }
-                }
-                // 2. Fallback via `SearchTextBox` if the Countries tab wasn't realized yet.
-                let Some(search) = uia_find_by_id(&uia, &root, "SearchTextBox") else { continue };
-                let Ok(val) = search.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { continue };
-                let _ = search.SetFocus();
-                if val.SetValue(&BSTR::from(country)).is_err() {
-                    continue;
-                }
-                std::thread::sleep(Duration::from_millis(240));
-                if let Some(ref aid) = direct_id {
-                    if let Some(btn) = uia_find_by_id(&uia, &root, aid) {
-                        if uia_invoke(&btn) {
-                            let _ = val.SetValue(&BSTR::from(""));
-                            return true;
-                        }
-                    }
-                }
-                if let Some(list) = uia_find_by_id(&uia, &root, "ConnectionItemsList") {
-                    if let Ok(cond) = uia.CreateTrueCondition() {
-                        if let Ok(all) = list.FindAll(TreeScope_Descendants, &cond) {
-                            let n = all.Length().unwrap_or(0);
-                            let needle = country.to_ascii_lowercase();
-                            for idx in 0..n {
-                                let Ok(item) = all.GetElement(idx) else { continue };
-                                let aid = item.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default();
-                                let name = item.CurrentName().map(|b| b.to_string()).unwrap_or_default().to_ascii_lowercase();
-                                let is_country_btn = aid.starts_with("Connect_to_") && aid != "Connect_to_Fastest";
-                                if (is_country_btn || name.contains(&needle)) && uia_invoke(&item) {
-                                    let _ = val.SetValue(&BSTR::from(""));
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                }
-                let _ = val.SetValue(&BSTR::from(""));
-            }
-            false
-        })();
-        if com_ok {
-            CoUninitialize();
-        }
-        res
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProtonLog {
@@ -1461,7 +1318,6 @@ pub fn connect_quick_for(provider: Provider) -> bool {
     match provider {
         Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-c"])),
         Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["connect"])),
-        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardConnectButton", "Connect_to_Fastest", "ConnectionCardChangeServerComponent"]) || open_app_for(Provider::ProtonVpn),
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", "best"])),
         Provider::Tailscale => {
             let Some(cli) = tailscale_cli() else { return false };
@@ -1490,9 +1346,6 @@ pub fn connect_country_for(provider: Provider, country: &str) -> bool {
             }
             spawn_detached(&cli, &["connect"])
         }
-        Provider::ProtonVpn => {
-            proton_uia_connect_country(clean_country) || proton_uia_invoke_any(&["ConnectionCardChangeServerComponent", "ConnectionCardConnectButton"]) || open_app_for(Provider::ProtonVpn)
-        }
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["connect", clean_country])),
         Provider::Tailscale => {
             let Some(cli) = tailscale_cli() else { return false };
@@ -1507,7 +1360,6 @@ pub fn disconnect_for(provider: Provider) -> bool {
     match provider {
         Provider::NordVpn => nord_exe().is_some_and(|e| spawn_detached(&e, &["-d"])),
         Provider::Mullvad => mullvad_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
-        Provider::ProtonVpn => proton_uia_invoke_any(&["ConnectionCardDisconnectButton", "ConnectionCardCancelButton"]) || open_app_for(Provider::ProtonVpn),
         Provider::Windscribe => windscribe_cli().is_some_and(|e| spawn_detached(&e, &["disconnect"])),
         Provider::Tailscale => tailscale_cli().is_some_and(|e| spawn_detached(&e, &["set", "--exit-node="])),
         _ => open_app_for(provider),
